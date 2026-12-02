@@ -1,8 +1,9 @@
 /* ============================================================================
- * MODULE JOUEURS BUZ'TA PUCE — patch-player.js (v1.320)
+ * MODULE JOUEURS BUZ'TA PUCE — patch-player.js (v1.321)
  * - Présence temps réel One UI 9 / iOS (onDisconnect, blur, keepalive, lastSeen)
  * - Silence reconnexion & blindage des 5 scénarios limites de reconnexion
  * - Terminologie « Tour » & Option « 📸 Photo obligatoire » (Selfie / Galerie)
+ * - Affichage garanti de la version locale APP_CONFIG.VERSIONS.CLIENT
  * ============================================================================ */
 (function() {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -16,6 +17,32 @@
         isMobileClient = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
                          /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
     } catch (e) {}
+
+    function parseVerNum(v) {
+        if (!v) return 0;
+        var m = String(v).replace(/^v/i, '').trim().match(/^(\d+)\.(\d+)/);
+        if (!m) return 0;
+        return parseInt(m[1], 10) * 10000 + parseInt(m[2], 10);
+    }
+
+    function enforceClientVersionDisplay() {
+        if (typeof APP_CONFIG === 'undefined' || !APP_CONFIG.VERSIONS || !APP_CONFIG.VERSIONS.CLIENT) return;
+        var targetRaw = String(APP_CONFIG.VERSIONS.CLIENT).replace(/^v/i, '').trim();
+        var targetNum = parseVerNum(targetRaw);
+        var vDisp = document.getElementById('version-display');
+        var vSpan = document.getElementById('display-client-version');
+        if (vDisp) {
+            var curNum = parseVerNum(vDisp.innerText);
+            if (curNum < targetNum) {
+                vDisp.innerText = 'v' + targetRaw;
+                document.title = "Presta'Puce - Blind Test (v" + targetRaw + ")";
+            }
+        }
+        if (vSpan && parseVerNum(vSpan.innerText) < targetNum) {
+            vSpan.innerText = targetRaw;
+        }
+    }
+
     // ========================================================================
     // 1. MOTEUR CÔTÉ JOUEUR (index.html)
     // ========================================================================
@@ -1213,6 +1240,15 @@
 
 
     function bootPlayerPatch() {
+        enforceClientVersionDisplay();
+        var vDispEl = document.getElementById('version-display');
+        if (vDispEl && typeof MutationObserver !== 'undefined') {
+            new MutationObserver(function() {
+                enforceClientVersionDisplay();
+            }).observe(vDispEl, { childList: true, characterData: true, subtree: true });
+        }
+        setTimeout(enforceClientVersionDisplay, 600);
+
         if (document.getElementById('step-game') && document.getElementById('btn-buzz') && typeof window.startBuzzer === 'function') {
             initPlayerPresenceAndReconnectPatch();
         }

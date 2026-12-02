@@ -1,5 +1,5 @@
 /* ============================================================================
- * MODULE RÉGIE MJ (COEUR) — patch-mj-core.js (v1.314)
+ * MODULE RÉGIE MJ (COEUR) — patch-mj-core.js (v1.317)
  * - Gardien de présence lastSeen (Web Worker non bridé sous Virtual DJ)
  * - Jingle SOUND_CHAMPION à la prise de main + Flash écran + Halo joueur
  * - Option « 📸 Photo obligatoire » (<select> Nouvelle Salle & Règles + Censure)
@@ -704,6 +704,63 @@
         }
 
         injectMjAlertStylesAndUI();
+
+        // Synchronisation automatique des versions APP_CONFIG -> Affichage Profil & Firebase (SuperAdmin)
+        function parseMjVerNum(v) {
+            if (!v) return 0;
+            var m = String(v).replace(/^v/i, '').trim().match(/^(\d+)\.(\d+)/);
+            if (!m) return 0;
+            return parseInt(m[1], 10) * 10000 + parseInt(m[2], 10);
+        }
+
+        function syncConfigVersionsToUiAndFirebase() {
+            if (typeof APP_CONFIG === 'undefined' || !APP_CONFIG.VERSIONS) return;
+            var map = {
+                index: 'v' + String(APP_CONFIG.VERSIONS.CLIENT).replace(/^v/i, ''),
+                mj: 'v' + String(APP_CONFIG.VERSIONS.APP).replace(/^v/i, ''),
+                remote: 'v' + String(APP_CONFIG.VERSIONS.REMOTE).replace(/^v/i, ''),
+                scores: 'v' + String(APP_CONFIG.VERSIONS.SCORES).replace(/^v/i, ''),
+                guide: 'v' + String(APP_CONFIG.VERSIONS.GUIDE).replace(/^v/i, '')
+            };
+            var appV = document.getElementById('app-version-display');
+            if (appV) appV.innerText = map.mj;
+
+            ['index', 'mj', 'remote', 'scores', 'guide'].forEach(function(k) {
+                var dEl = document.getElementById('disp-v-' + k);
+                var iEl = document.getElementById('inp-v-' + k);
+                if (dEl && parseMjVerNum(dEl.innerText) < parseMjVerNum(map[k])) dEl.innerText = map[k];
+                if (iEl && document.activeElement !== iEl && parseMjVerNum(iEl.value) < parseMjVerNum(map[k])) iEl.value = map[k];
+            });
+
+            if (typeof db !== 'undefined' && db && typeof auth !== 'undefined' && auth) {
+                auth.onAuthStateChanged(function(user) {
+                    if (user && user.email === 'contact@prestapuce.com') {
+                        db.ref('config/versions').once('value').then(function(snap) {
+                            var cur = snap.val() || {};
+                            var needUpdate = false;
+                            var nextObj = {
+                                index: cur.index || map.index,
+                                mj: cur.mj || map.mj,
+                                remote: cur.remote || map.remote,
+                                scores: cur.scores || map.scores,
+                                guide: cur.guide || map.guide
+                            };
+                            Object.keys(map).forEach(function(k) {
+                                if (parseMjVerNum(cur[k]) < parseMjVerNum(map[k])) {
+                                    nextObj[k] = map[k];
+                                    needUpdate = true;
+                                }
+                            });
+                            if (needUpdate) {
+                                db.ref('config/versions').update(nextObj).catch(function() {});
+                            }
+                        }).catch(function() {});
+                    }
+                });
+            }
+        }
+        setTimeout(syncConfigVersionsToUiAndFirebase, 400);
+        setTimeout(syncConfigVersionsToUiAndFirebase, 1800);
 
         var startedWorker = false;
         if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {

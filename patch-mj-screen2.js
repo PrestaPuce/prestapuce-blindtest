@@ -1,5 +1,5 @@
 /* ============================================================================
- * MODULE RÉGIE MJ (DOUBLE ÉCRAN & RETOUR VIDÉO) — patch-mj-screen2.js (v1.316)
+ * MODULE RÉGIE MJ (DOUBLE ÉCRAN & RETOUR VIDÉO) — patch-mj-screen2.js (v1.317)
  * - Télécommande « 📺 Écran 2 » à l'aveugle, Plein Écran & Synchro QR Code
  * - Mini-moniteur 16:9 « Retour Régie » déplaçable & Duplication sur Écran 1
  * - Verrouillage strict du Podium, Classement final & Confettis avant endGame
@@ -57,6 +57,177 @@
             relaunchSeq: 0
         };
         var preLaunchedRoomId = '';
+        var pendingPopupBlockedOnLaunch = false;
+        var lastPopupRetryCallback = null;
+
+        function detectMjBrowserKey() {
+            var ua = (navigator.userAgent || '');
+            if (ua.indexOf('Edg/') !== -1) return 'edge';
+            if (ua.indexOf('Firefox/') !== -1) return 'firefox';
+            if (ua.indexOf('Safari/') !== -1 && ua.indexOf('Chrome/') === -1 && ua.indexOf('Chromium/') === -1 && ua.indexOf('CriOS/') === -1 && ua.indexOf('OPR/') === -1) {
+                return 'safari';
+            }
+            return 'chrome';
+        }
+
+        function hideBrowserPopupHelpModal() {
+            var mod = document.getElementById('mj-popup-help-modal');
+            var ptr = document.getElementById('mj-popup-top-pointer');
+            if (mod) mod.classList.remove('open');
+            if (ptr) ptr.classList.remove('open');
+        }
+
+        function renderPopupHelpTabContent(bKey) {
+            var ptr = document.getElementById('mj-popup-top-pointer');
+            var ptrText = document.getElementById('mj-popup-ptr-text');
+            var body = document.getElementById('mj-popup-help-body');
+            if (!body) return;
+
+            ['chrome', 'safari', 'edge', 'firefox'].forEach(function(k) {
+                var tBtn = document.getElementById('mj-ph-tab-' + k);
+                if (tBtn) {
+                    tBtn.className = (k === bKey) ? 'mj-ph-tab active' : 'mj-ph-tab';
+                }
+            });
+
+            // SVG de l'icône fenêtre barrée Chrome/Edge
+            var blockedWinSvg = '<svg width="22" height="22" viewBox="0 0 24 24" style="vertical-align:middle; flex-shrink:0;"><rect x="2" y="4" width="16" height="14" rx="2" fill="none" stroke="#e2e8f0" stroke-width="2"/><line x1="2" y1="8" x2="18" y2="8" stroke="#e2e8f0" stroke-width="2"/><circle cx="18" cy="17" r="5" fill="#ef4444"/><path d="M16 15l4 4M20 15l-4 4" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/></svg>';
+            var tuneLeftSvg = '<svg width="20" height="20" viewBox="0 0 24 24" style="vertical-align:middle; flex-shrink:0;"><line x1="4" y1="7" x2="20" y2="7" stroke="#93c5fd" stroke-width="2"/><circle cx="9" cy="7" r="2.5" fill="#3b82f6"/><line x1="4" y1="17" x2="20" y2="17" stroke="#93c5fd" stroke-width="2"/><circle cx="15" cy="17" r="2.5" fill="#3b82f6"/></svg>';
+
+            if (ptr && ptrText) {
+                ptr.classList.remove('pos-right', 'pos-left');
+                if (bKey === 'firefox') {
+                    ptr.classList.add('pos-left');
+                    ptrText.innerHTML = '⬆️ <b>CLIQUEZ ICI EN HAUT À GAUCHE</b> (icône des permissions / bandeau Options) pour autoriser les pop-ups';
+                } else if (bKey === 'safari') {
+                    ptr.classList.add('pos-right');
+                    ptrText.innerHTML = '⬆️ <b>ICÔNE FENÊTRES À DROITE DE L\'ADRESSE</b> (ou menu <b>Safari ➔ Réglages ➔ Sites web</b> en haut à gauche)';
+                } else {
+                    ptr.classList.add('pos-right');
+                    ptrText.innerHTML = '⬆️ <b>REGARDEZ JUSTE AU-DESSUS DANS LA BARRE D\'ADRESSE À DROITE :</b> cliquez sur l\'icône fenêtre barrée ' + blockedWinSvg;
+                }
+            }
+
+            if (bKey === 'chrome' || bKey === 'edge') {
+                var bLabel = (bKey === 'edge') ? 'Microsoft Edge' : 'Google Chrome';
+                body.innerHTML = [
+                    '<div class="mj-ph-urlbar">',
+                    '  <div class="mj-ph-left-icon" title="Réglages du site (Gestion des fenêtres)">' + tuneLeftSvg + '<span>prestapuce.github.io/prestapuce-blindtest/mj</span></div>',
+                    '  <div class="mj-ph-right-icons">',
+                    '    <span class="mj-ph-pulse-badge" title="Icône Pop-up bloqué !">' + blockedWinSvg + ' <b style="color:#fecaca; font-size:0.74rem;">CLIQUEZ ICI</b></span>',
+                    '    <span style="opacity:0.45; font-size:1rem;">☆</span>',
+                    '  </div>',
+                    '</div>',
+                    '<div class="mj-ph-steps">',
+                    '  <div class="mj-ph-step"><b>1. Débloquer les Pop-ups (' + bLabel + ') :</b> cliquez sur la petite icône de <b>fenêtre barrée rouge</b> tout à droite dans votre barre d\'adresse (juste à gauche de l\'étoile ☆), cochez <b>« Toujours autoriser les pop-ups et les redirections de prestapuce.github.io »</b> puis cliquez sur <b>OK</b>.</div>',
+                    '  <div class="mj-ph-step"><b>2. Activer le 2e écran :</b> cliquez sur l\'icône des paramètres <b>à gauche de l\'adresse</b> et vérifiez que <b>« Gestion des fenêtres »</b> est bien activé en bleu.</div>',
+                    '  <div class="mj-ph-step"><b>3. C\'est définitif :</b> une fois autorisé une seule fois sur cet ordinateur, ' + bLabel + ' s\'en souviendra pour toutes vos prochaines prestations !</div>',
+                    '</div>'
+                ].join('');
+            } else if (bKey === 'safari') {
+                body.innerHTML = [
+                    '<div class="mj-ph-urlbar">',
+                    '  <div class="mj-ph-left-icon"><span> &nbsp;<b>Safari</b> ➔ <b>Réglages…</b> ➔ <b>Sites web</b></span></div>',
+                    '  <div class="mj-ph-right-icons">',
+                    '    <span class="mj-ph-pulse-badge" style="color:#fef08a; font-size:0.78rem;">❐ <b>Fenêtre bloquée (à droite de l\'URL)</b></span>',
+                    '  </div>',
+                    '</div>',
+                    '<div class="mj-ph-steps">',
+                    '  <div class="mj-ph-step"><b>1. Déblocage immédiat (Barre d\'adresse Safari) :</b> cliquez sur la petite icône de <b>deux fenêtres superposées (❐)</b> à l\'extrémité droite de la barre d\'adresse Safari pour ouvrir la fenêtre des scores.</div>',
+                    '  <div class="mj-ph-step"><b>2. Autorisation permanente sur Mac (Recommandé) :</b> dans la barre de menu tout en haut de l\'écran Mac, cliquez sur <b>Safari ➔ Réglages…</b> (ou <i>Préférences…</i>), ouvrez l\'onglet <b>Sites web</b>, sélectionnez <b>Fenêtres surgissantes</b> à gauche, puis choisissez <b>« Autoriser »</b> en face de <code>prestapuce.github.io</code>.</div>',
+                    '  <div class="mj-ph-step"><b>3. Astuce 2e écran sur Mac :</b> glissez la fenêtre des scores vers votre 2e écran puis cliquez sur le bouton vert <b>Plein Écran</b>.</div>',
+                    '</div>'
+                ].join('');
+            } else {
+                body.innerHTML = [
+                    '<div class="mj-ph-urlbar">',
+                    '  <div class="mj-ph-left-icon"><span class="mj-ph-pulse-badge" style="color:#fef08a; font-size:0.76rem;">🛡️ <b>Icône Permissions à gauche</b></span><span>prestapuce.github.io</span></div>',
+                    '  <div class="mj-ph-right-icons"><span style="color:#fde047; font-size:0.75rem;">Bandeau « Options »</span></div>',
+                    '</div>',
+                    '<div class="mj-ph-steps">',
+                    '  <div class="mj-ph-step"><b>1. Dans Mozilla Firefox :</b> cliquez sur le bouton <b>« Options »</b> dans le bandeau jaune qui s\'affiche sous la barre d\'adresse (ou sur l\'icône des permissions à gauche de l\'adresse URL).</div>',
+                    '  <div class="mj-ph-step"><b>2. Autoriser définitivement :</b> sélectionnez <b>« Autoriser les pop-ups pour prestapuce.github.io »</b>, puis cliquez sur le bouton vert ci-dessous pour relancer.</div>',
+                    '</div>'
+                ].join('');
+            }
+        }
+
+        function showBrowserPopupHelpModal(retryFn) {
+            if (typeof retryFn === 'function') {
+                lastPopupRetryCallback = retryFn;
+            }
+            if (!document.getElementById('mj-popup-top-pointer')) {
+                var ptr = document.createElement('div');
+                ptr.id = 'mj-popup-top-pointer';
+                ptr.innerHTML = '<span id="mj-popup-ptr-text"></span>';
+                document.body.appendChild(ptr);
+            }
+
+            var modal = document.getElementById('mj-popup-help-modal');
+            if (!modal) {
+                modal = document.createElement('div');
+                modal.id = 'mj-popup-help-modal';
+                modal.innerHTML = [
+                    '<div class="mj-ph-card">',
+                    '  <div class="mj-ph-header">',
+                    '    <div style="font-size:1.05rem; font-weight:900; color:#facc15; display:flex; align-items:center; gap:8px;">',
+                    '      <span>🔓</span><span>AUTORISER L\'OUVERTURE DE L\'ÉCRAN 2</span>',
+                    '    </div>',
+                    '    <button type="button" id="mj-ph-close-x" class="mj-pip-icon-btn btn-pip-red">✕</button>',
+                    '  </div>',
+                    '  <div style="font-size:0.84rem; color:#cbd5e1; margin-bottom:10px; line-height:1.35;">',
+                    '    Votre navigateur a bloqué l\'ouverture automatique de la fenêtre <b>Tableau des Scores</b>. Voici comment l\'autoriser définitivement en 5 secondes :',
+                    '  </div>',
+                    '  <div class="mj-ph-tabs">',
+                    '    <button type="button" id="mj-ph-tab-chrome" class="mj-ph-tab">🌐 Chrome</button>',
+                    '    <button type="button" id="mj-ph-tab-safari" class="mj-ph-tab">🧭 Safari (Mac)</button>',
+                    '    <button type="button" id="mj-ph-tab-edge" class="mj-ph-tab">🌊 Edge</button>',
+                    '    <button type="button" id="mj-ph-tab-firefox" class="mj-ph-tab">🦊 Firefox</button>',
+                    '  </div>',
+                    '  <div id="mj-popup-help-body"></div>',
+                    '  <div class="mj-ph-footer">',
+                    '    <button type="button" id="mj-ph-retry-btn" class="s2-cmd-btn s2-primary-green" style="justify-content:center; font-size:0.92rem; padding:12px 16px;">',
+                    '      <span>🔄</span><span>J\'AI AUTORISÉ — RÉESSAYER D\'OUVRIR L\'ÉCRAN 2</span>',
+                    '    </button>',
+                    '    <button type="button" id="mj-ph-close-btn" class="s2-cmd-btn s2-blue" style="justify-content:center; width:auto; padding:10px 16px;">',
+                    '      <span>Fermer</span>',
+                    '    </button>',
+                    '  </div>',
+                    '</div>'
+                ].join('');
+                document.body.appendChild(modal);
+
+                ['chrome', 'safari', 'edge', 'firefox'].forEach(function(k) {
+                    document.getElementById('mj-ph-tab-' + k).onclick = function() {
+                        renderPopupHelpTabContent(k);
+                    };
+                });
+                document.getElementById('mj-ph-close-x').onclick = hideBrowserPopupHelpModal;
+                document.getElementById('mj-ph-close-btn').onclick = hideBrowserPopupHelpModal;
+                modal.addEventListener('click', function(ev) {
+                    if (ev.target === modal) hideBrowserPopupHelpModal();
+                });
+                document.getElementById('mj-ph-retry-btn').onclick = function() {
+                    hideBrowserPopupHelpModal();
+                    if (typeof lastPopupRetryCallback === 'function') {
+                        lastPopupRetryCallback();
+                    } else {
+                        launchScoresPopupWindow(2, true, false);
+                    }
+                };
+                origDocAddEvent('keydown', function(ev) {
+                    if (ev.key === 'Enter' && modal.classList.contains('open')) {
+                        ev.preventDefault();
+                        document.getElementById('mj-ph-retry-btn').click();
+                    }
+                }, false);
+            }
+
+            var detected = detectMjBrowserKey();
+            renderPopupHelpTabContent(detected);
+            document.getElementById('mj-popup-top-pointer').classList.add('open');
+            modal.classList.add('open');
+        }
         var remoteScoresTelemetry = {
             alive: false,
             lastPing: 0,
@@ -359,15 +530,45 @@
             return url;
         }
 
-        function openPopupWithExactGeometry(rId, targetScreenNum, wantFullscreen, isSilentAuto) {
+        function openPopupWithExactGeometry(rId, targetScreenNum, wantFullscreen, isAutoFromCreate) {
             if (!rId) return false;
             var geoS1 = pickTargetScreenGeometry(1);
             var geo = pickTargetScreenGeometry(targetScreenNum);
 
-            var left = wantFullscreen ? geo.fullLeft : geo.left;
-            var top = wantFullscreen ? geo.fullTop : geo.top;
-            var width = wantFullscreen ? geo.fullWidth : geo.width;
-            var height = wantFullscreen ? geo.fullHeight : geo.height;
+            // Si la fenêtre Scores est DÉJÀ ouverte et qu'on demande le Plein Écran :
+            // on l'amène proprement au centre de l'Écran 1 avec le bouton vert de verrouillage sans bordure !
+            if (wantFullscreen && isScoresPopupAlive() && !remoteScoresTelemetry.fullscreen) {
+                var boxW = 580, boxH = 390;
+                var cLeft = Math.round(geoS1.left + (geoS1.width - boxW) / 2);
+                var cTop = Math.round(geoS1.top + (geoS1.height - boxH) / 2);
+                if (scoresPopupWin && !scoresPopupWin.closed) {
+                    try {
+                        scoresPopupWin.moveTo(cLeft, cTop);
+                        scoresPopupWin.resizeTo(boxW, boxH);
+                        scoresPopupWin.focus();
+                    } catch (e) {}
+                }
+                sendCmdToScores('PROMPT_FS_LAUNCHER', {
+                    targetScreen: targetScreenNum,
+                    s1Left: Math.round(geoS1.left),
+                    s1Top: Math.round(geoS1.top),
+                    s1Width: Math.round(geoS1.width),
+                    s1Height: Math.round(geoS1.height),
+                    s2Left: Math.round(geo.fullLeft),
+                    s2Top: Math.round(geo.fullTop),
+                    s2Width: Math.round(geo.fullWidth),
+                    s2Height: Math.round(geo.fullHeight)
+                });
+                return true;
+            }
+
+            // Quand wantFullscreen=true : on ouvre directement la Carte de Lancement (580x390) au centre de l'Écran 1 !
+            // Zéro flash sur l'Écran 2 : 1 clic (ou Entrée) téléporte instantanément la fenêtre en Plein Écran 100% sans bordure sur l'Écran 2 !
+            var launchBoxW = 580, launchBoxH = 390;
+            var left = wantFullscreen ? Math.round(geoS1.left + (geoS1.width - launchBoxW) / 2) : Math.round(geo.left);
+            var top = wantFullscreen ? Math.round(geoS1.top + (geoS1.height - launchBoxH) / 2) : Math.round(geo.top);
+            var width = wantFullscreen ? launchBoxW : Math.round(geo.width);
+            var height = wantFullscreen ? launchBoxH : Math.round(geo.height);
 
             var extra = [
                 'ctrl=mj',
@@ -384,8 +585,6 @@
             ].join('&');
             var url = buildScoresRoomUrlForId(rId, extra);
 
-            // Si une fenêtre Scores existe déjà et qu'on change son mode (ex: Fenêtré -> Plein Écran natif ou inversement),
-            // on la ferme proprement dans ce clic MJ pour que window.open applique immédiatement le nouveau mode sans boîte intermédiaire !
             if (scoresPopupWin && !scoresPopupWin.closed) {
                 try { scoresPopupWin.close(); } catch (e) {}
                 scoresPopupWin = null;
@@ -393,28 +592,19 @@
                 sendCmdToScores('CLOSE_WINDOW', {});
             }
 
-            var features = wantFullscreen
-                ? [
-                    'popup',
-                    'fullscreen',
-                    'left=' + Math.round(left),
-                    'top=' + Math.round(top),
-                    'width=' + Math.round(width),
-                    'height=' + Math.round(height)
-                  ]
-                : [
-                    'popup=yes',
-                    'menubar=no',
-                    'toolbar=no',
-                    'location=no',
-                    'status=no',
-                    'resizable=yes',
-                    'scrollbars=no',
-                    'left=' + Math.round(left),
-                    'top=' + Math.round(top),
-                    'width=' + Math.round(width),
-                    'height=' + Math.round(height)
-                  ];
+            var features = [
+                'popup=yes',
+                'menubar=no',
+                'toolbar=no',
+                'location=no',
+                'status=no',
+                'resizable=yes',
+                'scrollbars=no',
+                'left=' + left,
+                'top=' + top,
+                'width=' + width,
+                'height=' + height
+            ];
 
             var win = null;
             try {
@@ -423,26 +613,28 @@
 
             if (win) {
                 scoresPopupWin = win;
-                // IMPORTANT : ne JAMAIS appeler moveTo/resizeTo ni window.focus() sur mj.html quand wantFullscreen=true,
-                // sinon Chrome annule immédiatement le mode Plein Écran natif du 2e écran !
-                if (!wantFullscreen) {
-                    try {
-                        win.moveTo(Math.round(left), Math.round(top));
-                        win.resizeTo(Math.round(width), Math.round(height));
-                    } catch (e) {}
-                }
-                setTimeout(refreshScreen2StatusUI, 400);
+                hideBrowserPopupHelpModal();
+                try {
+                    win.moveTo(left, top);
+                    win.resizeTo(width, height);
+                    win.focus();
+                } catch (e) {}
+                setTimeout(refreshScreen2StatusUI, 350);
                 return true;
             } else {
-                if (!isSilentAuto) {
-                    alert("⚠️ Chrome a bloqué l'ouverture de la fenêtre.\nDans l'icône réglages à gauche de la barre d'adresse Chrome, passez « Pop-ups et redirections » et « Gestion des fenêtres » sur Autoriser.");
+                if (isAutoFromCreate) {
+                    pendingPopupBlockedOnLaunch = true;
+                } else {
+                    showBrowserPopupHelpModal(function() {
+                        openPopupWithExactGeometry(getActiveMjRoomId() || rId, targetScreenNum, wantFullscreen, false);
+                    });
                 }
                 setTimeout(refreshScreen2StatusUI, 300);
                 return false;
             }
         }
 
-        function launchScoresPopupWindow(targetScreenNum, wantFullscreen, isSilentAuto) {
+        function launchScoresPopupWindow(targetScreenNum, wantFullscreen, isAutoFromCreate) {
             var rId = getActiveMjRoomId();
             if (!rId) return;
 
@@ -451,8 +643,7 @@
                 return;
             }
 
-            // Si la permission multi-écrans n'est pas encore en mémoire lors d'un clic manuel, on la demande d'abord
-            if (wantFullscreen && targetScreenNum === 2 && !cachedScreensInfo && !isSilentAuto && typeof window.getScreenDetails === 'function') {
+            if (wantFullscreen && targetScreenNum === 2 && !cachedScreensInfo && !isAutoFromCreate && typeof window.getScreenDetails === 'function') {
                 window.getScreenDetails().then(function(details) {
                     cachedScreensInfo = details;
                     refreshScreen2StatusUI();
@@ -463,7 +654,7 @@
                 return;
             }
 
-            openPopupWithExactGeometry(rId, targetScreenNum, wantFullscreen, !!isSilentAuto);
+            openPopupWithExactGeometry(rId, targetScreenNum, wantFullscreen, !!isAutoFromCreate);
         }
 
         function moveExistingOrOpenScores(targetScreenNum, wantFullscreen) {
@@ -1046,7 +1237,10 @@
                     '      <option value="auto">Automatique au lancement</option>',
                     '      <option value="manual">Manuelle uniquement</option>',
                     '    </select>',
-                    '    <button type="button" class="s2-cmd-btn s2-danger" id="s2-btn-close-scores" style="margin-top:4px;">',
+                    '    <button type="button" class="s2-cmd-btn s2-blue" id="s2-btn-popup-help" style="margin-top:2px;">',
+                    '      <span>❓</span><span>Aide déblocage Pop-up (Chrome / Safari)</span>',
+                    '    </button>',
+                    '    <button type="button" class="s2-cmd-btn s2-danger" id="s2-btn-close-scores" style="margin-top:2px;">',
                     '      <span>✕</span><span>Fermer la fenêtre Écran Scores</span>',
                     '    </button>',
                     '  </div>',
@@ -1123,6 +1317,12 @@
                     setAutoScoresToggleUI('new', autoScoresScreen2, false);
                     if (autoScoresScreen2) queryScreenLayoutAsync(true);
                     refreshScreen2StatusUI();
+                };
+                document.getElementById('s2-btn-popup-help').onclick = function() {
+                    closeScreen2MenuDropdown();
+                    showBrowserPopupHelpModal(function() {
+                        launchScoresPopupWindow(2, true, false);
+                    });
                 };
                 document.getElementById('s2-btn-close-scores').onclick = function() {
                     sendCmdToScores('CLOSE_WINDOW', {});
@@ -1444,7 +1644,80 @@
                     '}',
                     '#mj-clone1-iframe {',
                     '  width: 100%; height: 100%; border: none; background: #020617;',
-                    '}'
+                    '}',
+                    '@keyframes mjBounceArrowTop {',
+                    '  0%, 100% { transform: translateY(0); }',
+                    '  50% { transform: translateY(-6px); }',
+                    '}',
+                    '#mj-popup-top-pointer {',
+                    '  display: none;',
+                    '  position: fixed;',
+                    '  top: 8px;',
+                    '  z-index: 2350000;',
+                    '  background: linear-gradient(135deg, #dc2626, #991b1b);',
+                    '  color: #ffffff;',
+                    '  border: 2px solid #facc15;',
+                    '  border-radius: 12px;',
+                    '  padding: 9px 14px;',
+                    '  font-size: 0.82rem;',
+                    '  box-shadow: 0 12px 30px rgba(0,0,0,0.8);',
+                    '  animation: mjBounceArrowTop 1s infinite ease-in-out;',
+                    '  max-width: 520px;',
+                    '  pointer-events: none;',
+                    '}',
+                    '#mj-popup-top-pointer.open { display: flex; align-items: center; gap: 8px; }',
+                    '#mj-popup-top-pointer.pos-right { right: 55px; }',
+                    '#mj-popup-top-pointer.pos-left { left: 55px; }',
+                    '#mj-popup-help-modal {',
+                    '  display: none;',
+                    '  position: fixed;',
+                    '  inset: 0;',
+                    '  z-index: 2300000;',
+                    '  background: rgba(2, 6, 23, 0.86);',
+                    '  backdrop-filter: blur(8px);',
+                    '  align-items: center;',
+                    '  justify-content: center;',
+                    '  padding: 18px;',
+                    '}',
+                    '#mj-popup-help-modal.open { display: flex; }',
+                    '.mj-ph-card {',
+                    '  width: min(94vw, 620px);',
+                    '  background: #0f172a;',
+                    '  border: 2px solid #facc15;',
+                    '  border-radius: 16px;',
+                    '  padding: 18px 20px;',
+                    '  box-shadow: 0 24px 60px rgba(0,0,0,0.88);',
+                    '  color: #f8fafc;',
+                    '  text-align: left;',
+                    '}',
+                    '.mj-ph-header { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px; }',
+                    '.mj-ph-tabs { display:flex; gap:6px; margin-bottom:12px; flex-wrap:wrap; }',
+                    '.mj-ph-tab {',
+                    '  width:auto !important; margin:0 !important; padding:6px 12px !important;',
+                    '  border-radius:8px !important; font-size:0.78rem !important; font-weight:800 !important;',
+                    '  background:rgba(30,41,59,0.9); border:1px solid rgba(148,163,184,0.35); color:#cbd5e1; cursor:pointer;',
+                    '}',
+                    '.mj-ph-tab.active {',
+                    '  background:linear-gradient(135deg, #eab308, #ca8a04) !important;',
+                    '  border-color:#fef08a !important; color:#0f172a !important;',
+                    '}',
+                    '.mj-ph-urlbar {',
+                    '  display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;',
+                    '  background:#1e293b; border:1px solid #475569; border-radius:24px; padding:7px 14px; margin-bottom:12px;',
+                    '  font-family:monospace; font-size:0.78rem; color:#e2e8f0;',
+                    '}',
+                    '.mj-ph-left-icon { display:flex; align-items:center; gap:8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }',
+                    '.mj-ph-right-icons { display:flex; align-items:center; gap:10px; }',
+                    '.mj-ph-pulse-badge {',
+                    '  display:inline-flex; align-items:center; gap:6px;',
+                    '  background:rgba(239,68,68,0.24); border:1.5px solid #f87171; border-radius:16px; padding:3px 9px;',
+                    '}',
+                    '.mj-ph-steps { display:flex; flex-direction:column; gap:8px; margin-bottom:14px; }',
+                    '.mj-ph-step {',
+                    '  background:rgba(30,41,59,0.65); border-left:3px solid #facc15; border-radius:6px;',
+                    '  padding:8px 11px; font-size:0.82rem; line-height:1.4; color:#f1f5f9;',
+                    '}',
+                    '.mj-ph-footer { display:flex; align-items:center; gap:8px; }'
                 ].join('\n');
                 document.head.appendChild(st);
             }
@@ -1516,7 +1789,8 @@
                 // Si la saisie est valide et que l'ouverture auto Écran 2 est activée :
                 // on ouvre la fenêtre Plein Écran SYNCHRONEMENT dans le clic "Lancer la partie" (AVANT la requête réseau Firebase),
                 // ce qui garantit l'activation utilisateur Chrome à 100 % sans jamais déclencher le bloqueur de pop-ups !
-                if (evName && !/[.#$\[\]\/]/.test(mName) && !/[.#$\[\]\/]/.test(evName) &&
+                var badFbRe = new RegExp('[.#$\\[\\]/]');
+                if (evName && !badFbRe.test(mName) && !badFbRe.test(evName) &&
                     autoScoresScreen2 && !window.isTutoRunning && !window.isSandboxMode && isMultiScreenDetectedSync()) {
 
                     var dNow = new Date();
@@ -1577,6 +1851,14 @@
                 var res = origLaunchDashS2.apply(this, arguments);
                 if (typeof roomRef !== 'undefined' && roomRef) {
                     attachScreen2RoomListeners(roomRef);
+                }
+                if (pendingPopupBlockedOnLaunch) {
+                    pendingPopupBlockedOnLaunch = false;
+                    setTimeout(function() {
+                        showBrowserPopupHelpModal(function() {
+                            launchScoresPopupWindow(2, true, false);
+                        });
+                    }, 250);
                 }
                 setTimeout(refreshScreen2StatusUI, 300);
                 return res;
