@@ -1,6 +1,6 @@
 /* ============================================================================
- * MODULE ÉCRAN GÉANT SCORES — patch-scores.js (v1.192)
- * - Propulseur Plein Écran sans bordure sur Écran 2 & Télémétrie temps réel
+ * MODULE ÉCRAN GÉANT SCORES — patch-scores.js (v1.193)
+ * - Propulseur Plein Écran Synchrone sans bordure sur Écran 2 & Télémétrie
  * - Synchronisation instantanée du Zoom QR Code (Firebase + BroadcastChannel)
  * - Verrouillage strict du Podium et des Confettis avant la Fin de partie
  * ============================================================================ */
@@ -273,11 +273,29 @@
             } catch (e) {}
         }
 
-        // Propulseur Plein Écran Écran 2 affiché au centre de l'Écran 1 si Chrome refuse le plein écran sans clic local
+        // Recherche l'objet Screen secondaire dans scoresScreenDetails
+        function findExternalScreenObject(details) {
+            if (!details || !details.screens || details.screens.length < 2) return null;
+            for (var i = 0; i < details.screens.length; i++) {
+                var s = details.screens[i];
+                if (Math.abs(s.availLeft - geomState.s1L) > 80 || Math.abs(s.availTop - geomState.s1T) > 80) {
+                    return s;
+                }
+            }
+            for (var j = 0; j < details.screens.length; j++) {
+                if (details.screens[j] !== details.currentScreen) {
+                    return details.screens[j];
+                }
+            }
+            return details.screens[details.screens.length - 1];
+        }
+
         function hideFsLauncherOverlay() {
             launcherVisible = false;
             var ov = document.getElementById('s2-fs-launcher-overlay');
             if (ov) ov.style.display = 'none';
+            var pill = document.getElementById('fs-restore-pill');
+            if (pill && isTrulyBorderlessFullscreen()) pill.style.display = 'none';
         }
 
         function showFsLauncherOnScreen1() {
@@ -288,7 +306,7 @@
                 return;
             }
             launcherVisible = true;
-            var boxW = 520, boxH = 310;
+            var boxW = 520, boxH = 290;
             var cLeft = Math.round(geomState.s1L + (geomState.s1W - boxW) / 2);
             var cTop = Math.round(geomState.s1T + (geomState.s1H - boxH) / 2);
             try {
@@ -301,74 +319,82 @@
             if (!ov) {
                 ov = document.createElement('div');
                 ov.id = 's2-fs-launcher-overlay';
-                ov.style.cssText = 'position:fixed; inset:0; z-index:999999; background:radial-gradient(circle at 50% 20%, #1e293b, #090d16); display:flex; flex-direction:column; align-items:center; justify-content:center; padding:22px; text-align:center; box-sizing:border-box; border:3px solid #facc15;';
+                ov.style.cssText = 'position:fixed; inset:0; z-index:999999; background:radial-gradient(circle at 50% 20%, #1e293b, #090d16); display:flex; flex-direction:column; align-items:center; justify-content:center; padding:20px; text-align:center; box-sizing:border-box; border:3px solid #facc15;';
                 ov.innerHTML = [
-                    '<div style="font-size:1.05rem; font-weight:900; color:#facc15; margin-bottom:8px; letter-spacing:0.4px;">📺 PLEIN ÉCRAN TOTAL SUR ÉCRAN 2</div>',
-                    '<div style="font-size:0.86rem; color:#e2e8f0; margin-bottom:18px; line-height:1.35; max-width:440px;">Cliquez sur ce bouton pour envoyer et verrouiller automatiquement le tableau des scores <b>sans aucune bordure</b> sur votre 2e écran :</div>',
+                    '<div style="font-size:1.05rem; font-weight:900; color:#facc15; margin-bottom:8px; letter-spacing:0.4px;">📺 VERROUILLAGE PLEIN ÉCRAN (ÉCRAN 2)</div>',
+                    '<div id="s2-fs-helper-msg" style="font-size:0.84rem; color:#e2e8f0; margin-bottom:16px; line-height:1.35; max-width:440px;">1 seul clic ci-dessous verrouille le tableau des scores <b>100 % sans bordure</b> sur votre 2e écran :</div>',
                     '<button type="button" id="btn-launch-true-fs2" style="width:100%; max-width:420px; padding:14px 18px; border-radius:12px; border:2px solid #4ade80; background:linear-gradient(135deg, #16a34a, #15803d); color:#ffffff; font-size:0.98rem; font-weight:900; cursor:pointer; box-shadow:0 10px 25px rgba(22,163,74,0.5); margin-bottom:10px;">⛶ ACTIVER LE PLEIN ÉCRAN SUR L\'ÉCRAN 2</button>',
                     '<button type="button" id="btn-keep-win-s2" style="background:transparent; border:1px solid rgba(148,163,184,0.5); color:#cbd5e1; padding:7px 14px; border-radius:8px; font-size:0.78rem; font-weight:700; cursor:pointer;">🗗 Laisser en mode fenêtre sur l\'Écran 2</button>'
                 ].join('');
                 document.body.appendChild(ov);
 
-                document.getElementById('btn-launch-true-fs2').onclick = function() {
-                    hideFsLauncherOverlay();
-                    var fallbackToScreen2 = function() {
-                        try {
-                            window.moveTo(geomState.s2L, geomState.s2T);
-                            window.resizeTo(geomState.s2W, geomState.s2H);
-                        } catch (e) {}
-                        try {
+                var btnGoFs = document.getElementById('btn-launch-true-fs2');
+
+                btnGoFs.onclick = function() {
+                    var extScr = findExternalScreenObject(scoresScreenDetails);
+
+                    // CAS 1 : Permission multi-écrans déjà en mémoire -> Appel 100 % SYNCHRONE sur la 1re ligne du clic (zéro moveTo avant !)
+                    if (extScr) {
+                        hideFsLauncherOverlay();
+                        document.documentElement.requestFullscreen({ screen: extScr }).then(function() {
+                            emitTelemetry(false);
+                        }).catch(function() {
+                            // Fallback si le pilote refuse l'option { screen } : déplace sur Écran 2 puis requestFullscreen direct
+                            try {
+                                window.moveTo(extScr.left, extScr.top);
+                                window.resizeTo(extScr.width, extScr.height);
+                            } catch (e) {}
                             document.documentElement.requestFullscreen().then(function() {
                                 emitTelemetry(false);
                             }).catch(function() { emitTelemetry(false); });
-                        } catch (e) { emitTelemetry(false); }
-                    };
+                        });
+                        return;
+                    }
 
+                    // CAS 2 : Demande la permission multi-écrans à Chrome
                     if (typeof window.getScreenDetails === 'function') {
                         window.getScreenDetails().then(function(details) {
                             scoresScreenDetails = details;
-                            var ext = null;
-                            if (details && details.screens && details.screens.length > 1) {
-                                for (var i = 0; i < details.screens.length; i++) {
-                                    var s = details.screens[i];
-                                    if (Math.abs(s.availLeft - geomState.s1L) > 80 || Math.abs(s.availTop - geomState.s1T) > 80) {
-                                        ext = s;
-                                        break;
-                                    }
-                                }
-                                if (!ext) {
-                                    for (var j = 0; j < details.screens.length; j++) {
-                                        if (details.screens[j] !== details.currentScreen) {
-                                            ext = details.screens[j];
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                            if (ext) {
-                                try {
-                                    window.moveTo(ext.availLeft, ext.availTop);
-                                    window.resizeTo(ext.availWidth, ext.availHeight);
-                                } catch (e) {}
-                                document.documentElement.requestFullscreen({ screen: ext }).then(function() {
-                                    var pill = document.getElementById('fs-restore-pill');
-                                    if (pill) pill.style.display = 'none';
+                            var ext2 = findExternalScreenObject(details);
+                            if (ext2) {
+                                hideFsLauncherOverlay();
+                                document.documentElement.requestFullscreen({ screen: ext2 }).then(function() {
                                     emitTelemetry(false);
                                 }).catch(function() {
-                                    fallbackToScreen2();
+                                    // Si la boîte de dialogue d'autorisation de Chrome a consommé le 1er clic,
+                                    // la permission est maintenant enregistrée : un clic immédiat lance le plein écran de façon synchrone !
+                                    launcherVisible = true;
+                                    ov.style.display = 'flex';
+                                    var msgEl = document.getElementById('s2-fs-helper-msg');
+                                    if (msgEl) msgEl.innerHTML = '✅ Autorisation multi-écrans enregistrée ! <b>Cliquez une dernière fois</b> pour basculer sur l\'Écran 2 sans bordure :';
+                                    emitTelemetry(false);
                                 });
                             } else {
-                                // 1 seul écran branché : plein écran sur l'écran actuel
+                                hideFsLauncherOverlay();
                                 document.documentElement.requestFullscreen().then(function() {
                                     emitTelemetry(false);
                                 }).catch(function() { emitTelemetry(false); });
                             }
                         }).catch(function() {
-                            fallbackToScreen2();
+                            // Permission multi-écrans refusée dans Chrome : déplace sur Écran 2 puis tente le plein écran standard
+                            hideFsLauncherOverlay();
+                            try {
+                                window.moveTo(geomState.s2L, geomState.s2T);
+                                window.resizeTo(geomState.s2W, geomState.s2H);
+                            } catch (e) {}
+                            document.documentElement.requestFullscreen().then(function() {
+                                emitTelemetry(false);
+                            }).catch(function() { emitTelemetry(false); });
                         });
-                    } else {
-                        fallbackToScreen2();
+                        return;
                     }
+
+                    hideFsLauncherOverlay();
+                    try {
+                        window.moveTo(geomState.s2L, geomState.s2T);
+                        window.resizeTo(geomState.s2W, geomState.s2H);
+                    } catch (e) {}
+                    document.documentElement.requestFullscreen().catch(function() {});
                 };
 
                 document.getElementById('btn-keep-win-s2').onclick = function() {
@@ -391,14 +417,16 @@
                 emitTelemetry(false);
                 return;
             }
+            var extScr = findExternalScreenObject(scoresScreenDetails);
             try {
-                var p = document.documentElement.requestFullscreen();
+                var p = extScr
+                    ? document.documentElement.requestFullscreen({ screen: extScr })
+                    : document.documentElement.requestFullscreen();
                 if (p && typeof p.then === 'function') {
                     p.then(function() {
                         hideFsLauncherOverlay();
                         emitTelemetry(false);
                     }).catch(function() {
-                        // Chrome exige un geste dans la fenêtre Scores : on ramène le bouton 1-clic devant le MJ sur l'Écran 1 !
                         showFsLauncherOnScreen1();
                     });
                 } else {

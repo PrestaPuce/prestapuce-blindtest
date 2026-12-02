@@ -1,5 +1,5 @@
 /* ============================================================================
- * MODULE RÉGIE MJ (DOUBLE ÉCRAN & RETOUR VIDÉO) — patch-mj-screen2.js (v1.313)
+ * MODULE RÉGIE MJ (DOUBLE ÉCRAN & RETOUR VIDÉO) — patch-mj-screen2.js (v1.315)
  * - Télécommande « 📺 Écran 2 » à l'aveugle, Plein Écran & Synchro QR Code
  * - Mini-moniteur 16:9 « Retour Régie » déplaçable & Duplication sur Écran 1
  * - Verrouillage strict du Podium, Classement final & Confettis avant endGame
@@ -187,7 +187,6 @@
         }
 
         function triggerRemoteFinalAction(mode) {
-            // Verrouillage absolu : aucune action Podium / Classement final / Confettis avant Fin de partie !
             if (!isEndGameReached()) {
                 return;
             }
@@ -349,49 +348,9 @@
             return url;
         }
 
-        function launchScoresPopupWindow(targetScreenNum, wantFullscreen) {
-            var rId = getActiveMjRoomId();
-            if (!rId) return;
-
+        function openPopupWithExactGeometry(rId, targetScreenNum, wantFullscreen) {
             var geoS1 = pickTargetScreenGeometry(1);
             var geo = pickTargetScreenGeometry(targetScreenNum);
-
-            // Si la fenêtre Scores est DÉJÀ ouverte en mode fenêtré et que le MJ demande le vrai Plein Écran :
-            // pas besoin de recharger Firebase ! On affiche instantanément le propulseur 1-clic sur l'Écran 1 !
-            if (wantFullscreen && isScoresPopupAlive() && !(remoteScoresTelemetry.fullscreen && (targetScreenNum === 1 || remoteScoresTelemetry.onScreen2))) {
-                var boxW = 520, boxH = 310;
-                var cLeft = Math.round(geoS1.left + (geoS1.width - boxW) / 2);
-                var cTop = Math.round(geoS1.top + (geoS1.height - boxH) / 2);
-                var payloadPrompt = {
-                    targetScreen: targetScreenNum,
-                    s1Left: Math.round(geoS1.left),
-                    s1Top: Math.round(geoS1.top),
-                    s1Width: Math.round(geoS1.width),
-                    s1Height: Math.round(geoS1.height),
-                    s2Left: Math.round(geo.fullLeft),
-                    s2Top: Math.round(geo.fullTop),
-                    s2Width: Math.round(geo.fullWidth),
-                    s2Height: Math.round(geo.fullHeight),
-                    s2AvailLeft: Math.round(geo.left),
-                    s2AvailTop: Math.round(geo.top),
-                    s2AvailWidth: Math.round(geo.width),
-                    s2AvailHeight: Math.round(geo.height)
-                };
-                if (scoresPopupWin && !scoresPopupWin.closed) {
-                    try {
-                        scoresPopupWin.moveTo(cLeft, cTop);
-                        scoresPopupWin.resizeTo(boxW, boxH);
-                        scoresPopupWin.focus();
-                    } catch (e) {}
-                }
-                sendCmdToScores('PROMPT_FS_LAUNCHER', payloadPrompt);
-                return;
-            }
-
-            if (wantFullscreen && isScoresPopupAlive() && remoteScoresTelemetry.fullscreen && (targetScreenNum === 1 || remoteScoresTelemetry.onScreen2)) {
-                refreshScreen2StatusUI();
-                return;
-            }
 
             var left = wantFullscreen ? geo.fullLeft : geo.left;
             var top = wantFullscreen ? geo.fullTop : geo.top;
@@ -413,7 +372,37 @@
             ].join('&');
             var url = buildScoresRoomUrl(extra);
 
-            // Format officiel Chromium Fullscreen Popup API : ne surtout PAS appeler moveTo/resizeTo derrière si wantFullscreen=true !
+            // Si on demande le Plein Écran alors qu'une fenêtre fenêtrée existe déjà :
+            // si la permission multi-écrans est accordée, la réouverture avec 'popup,fullscreen' sous geste MJ
+            // déclenche nativement le vrai Plein Écran sans bordure sur l'Écran 2 dans Chrome !
+            if (wantFullscreen && scoresPopupWin && !scoresPopupWin.closed) {
+                if (cachedScreensInfo && cachedScreensInfo.screens && cachedScreensInfo.screens.length > 1) {
+                    try { scoresPopupWin.close(); } catch (e) {}
+                    scoresPopupWin = null;
+                } else {
+                    var boxW = 520, boxH = 310;
+                    var cLeft = Math.round(geoS1.left + (geoS1.width - boxW) / 2);
+                    var cTop = Math.round(geoS1.top + (geoS1.height - boxH) / 2);
+                    try {
+                        scoresPopupWin.moveTo(cLeft, cTop);
+                        scoresPopupWin.resizeTo(boxW, boxH);
+                        scoresPopupWin.focus();
+                    } catch (e) {}
+                    sendCmdToScores('PROMPT_FS_LAUNCHER', {
+                        targetScreen: targetScreenNum,
+                        s1Left: Math.round(geoS1.left),
+                        s1Top: Math.round(geoS1.top),
+                        s1Width: Math.round(geoS1.width),
+                        s1Height: Math.round(geoS1.height),
+                        s2Left: Math.round(geo.fullLeft),
+                        s2Top: Math.round(geo.fullTop),
+                        s2Width: Math.round(geo.fullWidth),
+                        s2Height: Math.round(geo.fullHeight)
+                    });
+                    return;
+                }
+            }
+
             var features = wantFullscreen
                 ? [
                     'popup',
@@ -449,11 +438,40 @@
                         win.moveTo(Math.round(left), Math.round(top));
                         win.resizeTo(Math.round(width), Math.round(height));
                     } catch (e) {}
+                } else if (geo.isSecondary) {
+                    setTimeout(function() {
+                        try { window.focus(); } catch (e) {}
+                    }, 450);
                 }
             } else {
-                alert("⚠️ Chrome a bloqué l'ouverture automatique de la fenêtre Écran 2.\nAutorisez les pop-ups pour ce site en haut à droite de la barre d'adresse, puis cliquez sur « 📺 Écran 2 ».");
+                alert("⚠️ Chrome a bloqué l'ouverture de la fenêtre Écran 2.\nAutorisez les pop-ups et la gestion multi-écrans dans l'icône à gauche de la barre d'adresse, puis recliquez sur « 📺 Écran 2 ».");
             }
-            setTimeout(refreshScreen2StatusUI, 350);
+            setTimeout(refreshScreen2StatusUI, 380);
+        }
+
+        function launchScoresPopupWindow(targetScreenNum, wantFullscreen) {
+            var rId = getActiveMjRoomId();
+            if (!rId) return;
+
+            if (wantFullscreen && isScoresPopupAlive() && remoteScoresTelemetry.fullscreen && (targetScreenNum === 1 || remoteScoresTelemetry.onScreen2)) {
+                refreshScreen2StatusUI();
+                return;
+            }
+
+            // Si la permission multi-écrans n'est pas encore en cache lors d'un clic Plein Écran Écran 2,
+            // on l'acquiert d'abord (Chrome conserve l'activation utilisateur pendant la promesse getScreenDetails)
+            if (wantFullscreen && targetScreenNum === 2 && !cachedScreensInfo && typeof window.getScreenDetails === 'function') {
+                window.getScreenDetails().then(function(details) {
+                    cachedScreensInfo = details;
+                    refreshScreen2StatusUI();
+                    openPopupWithExactGeometry(rId, targetScreenNum, true);
+                }).catch(function() {
+                    openPopupWithExactGeometry(rId, targetScreenNum, true);
+                });
+                return;
+            }
+
+            openPopupWithExactGeometry(rId, targetScreenNum, wantFullscreen);
         }
 
         function moveExistingOrOpenScores(targetScreenNum, wantFullscreen) {
@@ -652,7 +670,6 @@
                 dashPodiumBar.style.display = isEnd ? 'flex' : 'none';
             }
 
-            // Verrouillage strict des 3 boutons du Final dans la duplication Écran 1 tant que Fin de partie n'est pas active
             var cPod = document.getElementById('clone1-btn-podium');
             var cRnk = document.getElementById('clone1-btn-ranking');
             var cCnf = document.getElementById('clone1-btn-confetti');
@@ -999,7 +1016,7 @@
                     '      <span>👁️</span><span>Ramener Écran 1</span>',
                     '    </button>',
                     '    <button type="button" class="s2-cmd-btn s2-indigo" style="flex:1;" id="s2-btn-send-s2" title="Renvoyer la fenêtre des scores sur le 2e écran">',
-                    '      <span>🚀</span><span>Renvoyer Écran 2</span>',
+                    '      <span>🚀</span><span>Fenêtre Écran 2</span>',
                     '    </button>',
                     '  </div>',
                     '  <div style="display:flex; gap:6px;">',
@@ -1462,7 +1479,6 @@
             s2RoomStateCb = s2RoomStateRef.on('value', function(snap) {
                 var val = snap.val();
                 var st = (val && val.status) ? val.status : 'waiting';
-                // Si la partie n'est pas en Fin de partie, réinitialise toute ancienne consigne Podium résiduelle
                 if (st !== 'endGame' && !window.isSandboxMode && (liveScreenControl.podiumView === 'podium' || liveScreenControl.relaunchSeq)) {
                     try {
                         rRef.child('screenControl').update({ podiumView: 'leaderboard', relaunchSeq: 0 });
