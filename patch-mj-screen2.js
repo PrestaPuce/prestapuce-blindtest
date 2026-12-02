@@ -1,5 +1,5 @@
 /* ============================================================================
- * MODULE RÉGIE MJ (DOUBLE ÉCRAN & RETOUR VIDÉO) — patch-mj-screen2.js (v1.318)
+ * MODULE RÉGIE MJ (DOUBLE ÉCRAN & RETOUR VIDÉO) — patch-mj-screen2.js (v1.319)
  * - Télécommande « 📺 Écran 2 » à l'aveugle, Plein Écran & Synchro QR Code
  * - Mini-moniteur 16:9 « Retour Régie » déplaçable & Duplication sur Écran 1
  * - Verrouillage strict du Podium, Classement final & Confettis avant endGame
@@ -941,13 +941,23 @@
             pip.classList.toggle('pip-collapsed', !!pipCollapsed);
             pip.classList.toggle('pip-size-lg', !!pipLarge && !pipCollapsed);
 
+            var svgMin = '<svg width="11" height="11" viewBox="0 0 12 12"><line x1="2" y1="9.5" x2="10" y2="9.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>';
+            var svgUnfold = '<svg width="11" height="11" viewBox="0 0 12 12"><rect x="2" y="3" width="8" height="6.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.8"/><line x1="2" y1="5" x2="10" y2="5" stroke="currentColor" stroke-width="1.8"/></svg>';
+            var svgMax = '<svg width="11" height="11" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" rx="1.2" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+            var svgRestore = '<svg width="11" height="11" viewBox="0 0 12 12"><path d="M4.2 3.8V2.2h5.6v5.6H8.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><rect x="2" y="4.2" width="5.8" height="5.8" rx="0.9" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>';
+
             if (btnCollapse) {
-                btnCollapse.innerText = pipCollapsed ? '➕ Déplier' : '➖ Replier';
-                btnCollapse.title = pipCollapsed ? 'Afficher l\'image du retour Écran 2' : 'Replier le mini-moniteur en barre compacte';
+                btnCollapse.style.display = 'inline-flex';
+                btnCollapse.innerHTML = pipCollapsed ? svgUnfold : svgMin;
+                btnCollapse.title = pipCollapsed ? 'Restaurer l\'aperçu vidéo' : 'Réduire en barre compacte';
             }
             if (btnSize) {
-                btnSize.style.display = pipCollapsed ? 'none' : 'inline-block';
-                btnSize.innerText = pipLarge ? '↙ Compact' : '↗ Agrandir';
+                btnSize.style.display = 'inline-flex';
+                var isExpandedLarge = (!pipCollapsed && pipLarge);
+                btnSize.innerHTML = isExpandedLarge ? svgRestore : svgMax;
+                btnSize.title = pipCollapsed
+                    ? 'Déplier et agrandir la vignette'
+                    : (pipLarge ? 'Taille normale (compacte)' : 'Agrandir la vignette');
             }
 
             if (liveDot) {
@@ -1034,9 +1044,9 @@
                     '    <span id="pip-s2-dot" style="font-size:0.65rem; font-weight:800;"></span>',
                     '  </div>',
                     '  <div class="mj-pip-actions">',
-                    '    <button type="button" id="pip-btn-size" class="mj-pip-icon-btn btn-pip-blue" title="Changer la taille de la vignette">↗ Agrandir</button>',
-                    '    <button type="button" id="pip-btn-collapse" class="mj-pip-icon-btn btn-pip-gold">➖ Replier</button>',
-                    '    <button type="button" id="pip-btn-hide" class="mj-pip-icon-btn btn-pip-red" title="Masquer le mini-retour (réactivable dans 📺 Écran 2)">✕</button>',
+                    '    <button type="button" id="pip-btn-collapse" class="mj-pip-win-btn btn-pip-gold" title="Réduire en barre compacte"></button>',
+                    '    <button type="button" id="pip-btn-size" class="mj-pip-win-btn btn-pip-blue" title="Agrandir la vignette"></button>',
+                    '    <button type="button" id="pip-btn-hide" class="mj-pip-win-btn btn-pip-red" title="Masquer le mini-retour (réactivable dans 📺 Écran 2)"><svg width="11" height="11" viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button>',
                     '  </div>',
                     '</div>',
                     '<div id="mj-pip-viewport">',
@@ -1107,8 +1117,17 @@
                     syncPipMonitorState();
                 };
                 document.getElementById('pip-btn-size').onclick = function() {
-                    pipLarge = !pipLarge;
-                    try { localStorage.setItem(PIP_SIZE_KEY, pipLarge ? 'true' : 'false'); } catch (e) {}
+                    if (pipCollapsed) {
+                        pipCollapsed = false;
+                        pipLarge = true;
+                        try {
+                            localStorage.setItem(PIP_COLLAPSED_KEY, 'false');
+                            localStorage.setItem(PIP_SIZE_KEY, 'true');
+                        } catch (e) {}
+                    } else {
+                        pipLarge = !pipLarge;
+                        try { localStorage.setItem(PIP_SIZE_KEY, pipLarge ? 'true' : 'false'); } catch (e) {}
+                    }
                     syncPipMonitorState();
                 };
                 document.getElementById('pip-btn-hide').onclick = function() {
@@ -1570,7 +1589,20 @@
                     '  font-size: 0.74rem; font-weight: 800; color: #facc15;',
                     '  letter-spacing: 0.4px; white-space: nowrap;',
                     '}',
-                    '.mj-pip-actions { display: flex; align-items: center; gap: 4px; }',
+                    '.mj-pip-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }',
+                    '.mj-pip-win-btn {',
+                    '  width: 24px !important; height: 24px !important;',
+                    '  min-width: 24px !important; max-width: 24px !important;',
+                    '  padding: 0 !important; margin: 0 !important;',
+                    '  border-radius: 6px !important;',
+                    '  display: inline-flex !important; align-items: center !important; justify-content: center !important;',
+                    '  cursor: pointer; border: 1px solid transparent; box-sizing: border-box !important;',
+                    '  transition: filter 0.15s ease, transform 0.1s ease; flex-shrink: 0;',
+                    '}',
+                    '.mj-pip-win-btn:hover { filter: brightness(1.14); transform: translateY(-1px); }',
+                    '.mj-pip-win-btn.btn-pip-blue { background: #2563eb; border-color: #60a5fa; color: #ffffff; }',
+                    '.mj-pip-win-btn.btn-pip-gold { background: #eab308; border-color: #fef08a; color: #0f172a; }',
+                    '.mj-pip-win-btn.btn-pip-red { background: #dc2626; border-color: #f87171; color: #ffffff; }',
                     '.mj-pip-icon-btn {',
                     '  width: auto !important; margin: 0 !important;',
                     '  padding: 3px 7px !important; border-radius: 6px !important;',

@@ -11,7 +11,7 @@ const APP_CONFIG = {
     // 🚀 CENTRALISATION DES VERSIONS (Architecture Modulaire Scindée)
     VERSIONS: {
         CLIENT: "1.321", // Pour index.html + patch-player.js (Synchro Version Temps Réel v1.321)
-        APP: "1.318",    // Pour mj.html + patch-mj-core.js + patch-mj-screen2.js (Reset Tour, Masquage Solo, Fermeture Modales & Échap Écran 2 v1.318)
+        APP: "1.319",    // Pour mj.html + patch-mj-core.js + patch-mj-screen2.js (Boutons Fenêtre Windows Mini-Retour 16:9 v1.319)
         REMOTE: "1.166", // Pour remote.html
         SCORES: "1.196", // Pour scores.html + patch-scores.js (Masquage Solo Buzz Géant & Maintien Fenêtre Écran 2 après Échap v1.196)
         GUIDE: "1.032"   // Pour guide.html + patch-guide.js (Manuel Pro Écran 2, Photo Oblig., Son Buzz & Tour v1.032)
