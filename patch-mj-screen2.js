@@ -1,5 +1,5 @@
 /* ============================================================================
- * MODULE RÉGIE MJ (DOUBLE ÉCRAN & RETOUR VIDÉO) — patch-mj-screen2.js (v1.315)
+ * MODULE RÉGIE MJ (DOUBLE ÉCRAN & RETOUR VIDÉO) — patch-mj-screen2.js (v1.316)
  * - Télécommande « 📺 Écran 2 » à l'aveugle, Plein Écran & Synchro QR Code
  * - Mini-moniteur 16:9 « Retour Régie » déplaçable & Duplication sur Écran 1
  * - Verrouillage strict du Podium, Classement final & Confettis avant endGame
@@ -56,11 +56,13 @@
             podiumView: 'leaderboard',
             relaunchSeq: 0
         };
+        var preLaunchedRoomId = '';
         var remoteScoresTelemetry = {
             alive: false,
             lastPing: 0,
             roomID: '',
             fullscreen: false,
+            domFullscreen: false,
             onScreen2: false,
             qrZoomed: false,
             isGameFinished: false,
@@ -118,6 +120,7 @@
                     remoteScoresTelemetry.lastPing = d.closing ? 0 : Date.now();
                     remoteScoresTelemetry.roomID = d.roomID || '';
                     remoteScoresTelemetry.fullscreen = !!d.fullscreen;
+                    remoteScoresTelemetry.domFullscreen = !!d.domFullscreen;
                     remoteScoresTelemetry.onScreen2 = !!d.onScreen2;
                     remoteScoresTelemetry.qrZoomed = !!d.qrZoomed;
                     remoteScoresTelemetry.isGameFinished = !!d.isGameFinished;
@@ -348,7 +351,16 @@
             return url;
         }
 
-        function openPopupWithExactGeometry(rId, targetScreenNum, wantFullscreen) {
+        function buildScoresRoomUrlForId(rId, extraParams) {
+            var base = window.location.href.split('?')[0];
+            var dir = base.substring(0, base.lastIndexOf('/'));
+            var url = dir + '/scores.html?room=' + encodeURIComponent(rId || '');
+            if (extraParams) url += '&' + extraParams;
+            return url;
+        }
+
+        function openPopupWithExactGeometry(rId, targetScreenNum, wantFullscreen, isSilentAuto) {
+            if (!rId) return false;
             var geoS1 = pickTargetScreenGeometry(1);
             var geo = pickTargetScreenGeometry(targetScreenNum);
 
@@ -370,37 +382,15 @@
                 's2W=' + Math.round(geo.fullWidth),
                 's2H=' + Math.round(geo.fullHeight)
             ].join('&');
-            var url = buildScoresRoomUrl(extra);
+            var url = buildScoresRoomUrlForId(rId, extra);
 
-            // Si on demande le Plein Écran alors qu'une fenêtre fenêtrée existe déjà :
-            // si la permission multi-écrans est accordée, la réouverture avec 'popup,fullscreen' sous geste MJ
-            // déclenche nativement le vrai Plein Écran sans bordure sur l'Écran 2 dans Chrome !
-            if (wantFullscreen && scoresPopupWin && !scoresPopupWin.closed) {
-                if (cachedScreensInfo && cachedScreensInfo.screens && cachedScreensInfo.screens.length > 1) {
-                    try { scoresPopupWin.close(); } catch (e) {}
-                    scoresPopupWin = null;
-                } else {
-                    var boxW = 520, boxH = 310;
-                    var cLeft = Math.round(geoS1.left + (geoS1.width - boxW) / 2);
-                    var cTop = Math.round(geoS1.top + (geoS1.height - boxH) / 2);
-                    try {
-                        scoresPopupWin.moveTo(cLeft, cTop);
-                        scoresPopupWin.resizeTo(boxW, boxH);
-                        scoresPopupWin.focus();
-                    } catch (e) {}
-                    sendCmdToScores('PROMPT_FS_LAUNCHER', {
-                        targetScreen: targetScreenNum,
-                        s1Left: Math.round(geoS1.left),
-                        s1Top: Math.round(geoS1.top),
-                        s1Width: Math.round(geoS1.width),
-                        s1Height: Math.round(geoS1.height),
-                        s2Left: Math.round(geo.fullLeft),
-                        s2Top: Math.round(geo.fullTop),
-                        s2Width: Math.round(geo.fullWidth),
-                        s2Height: Math.round(geo.fullHeight)
-                    });
-                    return;
-                }
+            // Si une fenêtre Scores existe déjà et qu'on change son mode (ex: Fenêtré -> Plein Écran natif ou inversement),
+            // on la ferme proprement dans ce clic MJ pour que window.open applique immédiatement le nouveau mode sans boîte intermédiaire !
+            if (scoresPopupWin && !scoresPopupWin.closed) {
+                try { scoresPopupWin.close(); } catch (e) {}
+                scoresPopupWin = null;
+            } else if (isScoresPopupAlive()) {
+                sendCmdToScores('CLOSE_WINDOW', {});
             }
 
             var features = wantFullscreen
@@ -433,23 +423,26 @@
 
             if (win) {
                 scoresPopupWin = win;
+                // IMPORTANT : ne JAMAIS appeler moveTo/resizeTo ni window.focus() sur mj.html quand wantFullscreen=true,
+                // sinon Chrome annule immédiatement le mode Plein Écran natif du 2e écran !
                 if (!wantFullscreen) {
                     try {
                         win.moveTo(Math.round(left), Math.round(top));
                         win.resizeTo(Math.round(width), Math.round(height));
                     } catch (e) {}
-                } else if (geo.isSecondary) {
-                    setTimeout(function() {
-                        try { window.focus(); } catch (e) {}
-                    }, 450);
                 }
+                setTimeout(refreshScreen2StatusUI, 400);
+                return true;
             } else {
-                alert("⚠️ Chrome a bloqué l'ouverture de la fenêtre Écran 2.\nAutorisez les pop-ups et la gestion multi-écrans dans l'icône à gauche de la barre d'adresse, puis recliquez sur « 📺 Écran 2 ».");
+                if (!isSilentAuto) {
+                    alert("⚠️ Chrome a bloqué l'ouverture de la fenêtre.\nDans l'icône réglages à gauche de la barre d'adresse Chrome, passez « Pop-ups et redirections » et « Gestion des fenêtres » sur Autoriser.");
+                }
+                setTimeout(refreshScreen2StatusUI, 300);
+                return false;
             }
-            setTimeout(refreshScreen2StatusUI, 380);
         }
 
-        function launchScoresPopupWindow(targetScreenNum, wantFullscreen) {
+        function launchScoresPopupWindow(targetScreenNum, wantFullscreen, isSilentAuto) {
             var rId = getActiveMjRoomId();
             if (!rId) return;
 
@@ -458,25 +451,29 @@
                 return;
             }
 
-            // Si la permission multi-écrans n'est pas encore en cache lors d'un clic Plein Écran Écran 2,
-            // on l'acquiert d'abord (Chrome conserve l'activation utilisateur pendant la promesse getScreenDetails)
-            if (wantFullscreen && targetScreenNum === 2 && !cachedScreensInfo && typeof window.getScreenDetails === 'function') {
+            // Si la permission multi-écrans n'est pas encore en mémoire lors d'un clic manuel, on la demande d'abord
+            if (wantFullscreen && targetScreenNum === 2 && !cachedScreensInfo && !isSilentAuto && typeof window.getScreenDetails === 'function') {
                 window.getScreenDetails().then(function(details) {
                     cachedScreensInfo = details;
                     refreshScreen2StatusUI();
-                    openPopupWithExactGeometry(rId, targetScreenNum, true);
+                    openPopupWithExactGeometry(rId, targetScreenNum, true, false);
                 }).catch(function() {
-                    openPopupWithExactGeometry(rId, targetScreenNum, true);
+                    openPopupWithExactGeometry(rId, targetScreenNum, true, false);
                 });
                 return;
             }
 
-            openPopupWithExactGeometry(rId, targetScreenNum, wantFullscreen);
+            openPopupWithExactGeometry(rId, targetScreenNum, wantFullscreen, !!isSilentAuto);
         }
 
         function moveExistingOrOpenScores(targetScreenNum, wantFullscreen) {
             if (wantFullscreen) {
-                launchScoresPopupWindow(targetScreenNum, true);
+                launchScoresPopupWindow(targetScreenNum, true, false);
+                return;
+            }
+
+            if (isScoresPopupAlive() && remoteScoresTelemetry.fullscreen && !remoteScoresTelemetry.domFullscreen) {
+                openPopupWithExactGeometry(getActiveMjRoomId(), targetScreenNum, false, false);
                 return;
             }
 
@@ -541,7 +538,7 @@
             sel.id = 'new-auto-screen2';
             sel.style.cssText = 'font-size: 0.9rem; padding: 8px; margin-bottom: 0;';
             sel.innerHTML = [
-                '<option value="auto">Automatique (Ouvrir sur Écran 2 au lancement)</option>',
+                '<option value="auto">Automatique (Plein Écran sur Écran 2)</option>',
                 '<option value="manual">Manuel (Ne pas ouvrir au lancement)</option>'
             ].join('');
             sel.onchange = function() {
@@ -1062,17 +1059,24 @@
                     closeScreen2MenuDropdown();
                 };
                 document.getElementById('s2-btn-windowed').onclick = function() {
+                    var rId = getActiveMjRoomId();
                     if (isScoresPopupAlive()) {
-                        var geo2 = pickTargetScreenGeometry(2);
-                        sendCmdToScores('EXIT_FULLSCREEN', {
-                            left: Math.round(geo2.left),
-                            top: Math.round(geo2.top),
-                            width: Math.round(geo2.width),
-                            height: Math.round(geo2.height)
-                        });
-                        setTimeout(refreshScreen2StatusUI, 250);
+                        // Si la fenêtre a été ouverte via 'popup,fullscreen' (plein écran natif OS où domFullscreen=false),
+                        // Chrome verrouille le mode plein écran de cette popup : on la rouvre instantanément en mode Fenêtre !
+                        if (remoteScoresTelemetry.fullscreen && !remoteScoresTelemetry.domFullscreen) {
+                            openPopupWithExactGeometry(rId, remoteScoresTelemetry.onScreen2 ? 2 : 1, false, false);
+                        } else {
+                            var geo2 = pickTargetScreenGeometry(remoteScoresTelemetry.onScreen2 ? 2 : 1);
+                            sendCmdToScores('EXIT_FULLSCREEN', {
+                                left: Math.round(geo2.left),
+                                top: Math.round(geo2.top),
+                                width: Math.round(geo2.width),
+                                height: Math.round(geo2.height)
+                            });
+                            setTimeout(refreshScreen2StatusUI, 250);
+                        }
                     } else {
-                        launchScoresPopupWindow(2, false);
+                        launchScoresPopupWindow(2, false, false);
                     }
                     closeScreen2MenuDropdown();
                 };
@@ -1501,17 +1505,74 @@
             };
         }
 
+        if (typeof window.confirmCreateRoom === 'function') {
+            var origConfirmCreateS2 = window.confirmCreateRoom;
+            window.confirmCreateRoom = function() {
+                var evInput = document.getElementById('new-room-name');
+                var mjInput = document.getElementById('new-room-mj');
+                var evName = evInput ? evInput.value.trim() : '';
+                var mName = (mjInput && mjInput.value.trim()) ? mjInput.value.trim() : 'Animateur';
+
+                // Si la saisie est valide et que l'ouverture auto Écran 2 est activée :
+                // on ouvre la fenêtre Plein Écran SYNCHRONEMENT dans le clic "Lancer la partie" (AVANT la requête réseau Firebase),
+                // ce qui garantit l'activation utilisateur Chrome à 100 % sans jamais déclencher le bloqueur de pop-ups !
+                if (evName && !/[.#$\[\]\/]/.test(mName) && !/[.#$\[\]\/]/.test(evName) &&
+                    autoScoresScreen2 && !window.isTutoRunning && !window.isSandboxMode && isMultiScreenDetectedSync()) {
+
+                    var dNow = new Date();
+                    var dateStr = dNow.getFullYear().toString() +
+                                  String(dNow.getMonth() + 1).padStart(2, '0') +
+                                  String(dNow.getDate()).padStart(2, '0');
+                    var fixedRandom = Math.random();
+                    var suffix = Math.floor(fixedRandom * 999).toString().padStart(3, '0');
+                    var predictedRoomId = dateStr + suffix;
+
+                    if (isScoresPopupAlive()) {
+                        sendCmdToScores('SWITCH_ROOM', { roomID: predictedRoomId });
+                        preLaunchedRoomId = predictedRoomId;
+                    } else {
+                        var openedSync = openPopupWithExactGeometry(predictedRoomId, 2, true, true);
+                        if (openedSync) {
+                            preLaunchedRoomId = predictedRoomId;
+                        }
+                    }
+
+                    // Fige uniquement le premier Math.random() appelé par confirmCreateRoom() pour garantir le même ID de salle
+                    var realMathRandom = Math.random;
+                    var usedOnce = false;
+                    Math.random = function() {
+                        if (!usedOnce) {
+                            usedOnce = true;
+                            return fixedRandom;
+                        }
+                        return realMathRandom.apply(Math, arguments);
+                    };
+                    try {
+                        return origConfirmCreateS2.apply(this, arguments);
+                    } finally {
+                        Math.random = realMathRandom;
+                    }
+                }
+
+                return origConfirmCreateS2.apply(this, arguments);
+            };
+        }
+
         if (typeof window.launchDashboard === 'function') {
             var origLaunchDashS2 = window.launchDashboard;
             window.launchDashboard = function(id, mjNameArg, eventNameArg, isArchivedArg) {
                 injectScreen2Styles();
                 suppressNextAutoOpen = true;
-                if (isScoresPopupAlive() && id) {
+                if (preLaunchedRoomId && String(preLaunchedRoomId) === String(id)) {
+                    // Déjà ouvert de façon synchrone au clic sur "Lancer la partie" !
+                    preLaunchedRoomId = '';
+                    suppressNextAutoOpen = false;
+                } else if (isScoresPopupAlive() && id) {
                     sendCmdToScores('SWITCH_ROOM', { roomID: String(id) });
                     suppressNextAutoOpen = false;
                 } else if (autoScoresScreen2 && !isArchivedArg && !window.isTutoRunning && !window.isSandboxMode && isMultiScreenDetectedSync()) {
                     roomID = id;
-                    launchScoresPopupWindow(2, true);
+                    launchScoresPopupWindow(2, true, true);
                 }
                 var res = origLaunchDashS2.apply(this, arguments);
                 if (typeof roomRef !== 'undefined' && roomRef) {

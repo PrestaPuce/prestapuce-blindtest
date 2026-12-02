@@ -1,5 +1,5 @@
 /* ============================================================================
- * MODULE ÉCRAN GÉANT SCORES — patch-scores.js (v1.193)
+ * MODULE ÉCRAN GÉANT SCORES — patch-scores.js (v1.194)
  * - Propulseur Plein Écran Synchrone sans bordure sur Écran 2 & Télémétrie
  * - Synchronisation instantanée du Zoom QR Code (Firebase + BroadcastChannel)
  * - Verrouillage strict du Podium et des Confettis avant la Fin de partie
@@ -221,12 +221,15 @@
         setTimeout(ensureScoresFirebaseControlWatcher, 300);
 
         function isTrulyBorderlessFullscreen() {
-            if (document.fullscreenElement) return true;
+            if (document.fullscreenElement || document.webkitFullscreenElement) return true;
             try {
-                if (window.screen && window.innerWidth >= window.screen.width - 2 && window.innerHeight >= window.screen.height - 2) {
-                    if (Math.abs((window.outerHeight || 0) - window.innerHeight) <= 4) {
-                        return true;
-                    }
+                if (window.matchMedia && window.matchMedia('(display-mode: fullscreen)').matches) {
+                    return true;
+                }
+                var sw = (window.screen && window.screen.width) ? window.screen.width : 0;
+                var sh = (window.screen && window.screen.height) ? window.screen.height : 0;
+                if (sw > 0 && sh > 0 && window.innerWidth >= sw - 6 && window.innerHeight >= sh - 6) {
+                    return true;
                 }
             } catch (e) {}
             return false;
@@ -260,6 +263,7 @@
                     closing: !!isClosing,
                     roomID: getScoresRoomId(),
                     fullscreen: isTrulyBorderlessFullscreen(),
+                    domFullscreen: !!(document.fullscreenElement || document.webkitFullscreenElement),
                     onScreen2: detectIfOnSecondaryScreen(),
                     qrZoomed: !!(qrBox && qrBox.classList.contains('zoomed')),
                     isGameFinished: (typeof isGameFinished !== 'undefined') ? !!isGameFinished : false,
@@ -622,10 +626,37 @@
             emitTelemetry(true);
         }, false);
 
+        function syncNativeFullscreenCleanUI() {
+            if (instanceType !== 'main') return;
+            if (isTrulyBorderlessFullscreen()) {
+                hideFsLauncherOverlay();
+                var pill = document.getElementById('fs-restore-pill');
+                if (pill) pill.style.display = 'none';
+                var fsBtn = document.getElementById('btn-fullscreen');
+                if (fsBtn) fsBtn.classList.add('hide-ui');
+            }
+        }
+
+        try {
+            if (window.matchMedia) {
+                var mqFs = window.matchMedia('(display-mode: fullscreen)');
+                if (mqFs && typeof mqFs.addEventListener === 'function') {
+                    mqFs.addEventListener('change', function() {
+                        syncNativeFullscreenCleanUI();
+                        emitTelemetry(false);
+                    });
+                }
+            }
+        } catch (e) {}
+
+        // IMPORTANT : Ne JAMAIS rappeler showFsLauncherOnScreen1() automatiquement au chargement !
+        // Lorsque Chrome ouvre la fenêtre avec 'popup,fullscreen', elle est déjà sur l'Écran 2 en plein écran :
+        // tout appel automatique à moveTo/resizeTo la ramènerait par erreur sur l'Écran 1.
         if (wantAutoFs && instanceType === 'main') {
             setTimeout(function() {
-                tryAutoRequestFullscreenOrPrompt();
-            }, 420);
+                syncNativeFullscreenCleanUI();
+                emitTelemetry(false);
+            }, 350);
         }
 
         emitTelemetry(false);

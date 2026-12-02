@@ -11,9 +11,9 @@ const APP_CONFIG = {
     // 🚀 CENTRALISATION DES VERSIONS (Architecture Modulaire Scindée)
     VERSIONS: {
         CLIENT: "1.320", // Pour index.html + patch-player.js
-        APP: "1.315",    // Pour mj.html + patch-mj-core.js + patch-mj-screen2.js (Plein Écran Écran 2 Synchrone v1.315)
+        APP: "1.316",    // Pour mj.html + patch-mj-core.js + patch-mj-screen2.js (Ouverture Directe Écran 2 Sans Retour Écran 1 v1.316)
         REMOTE: "1.166", // Pour remote.html
-        SCORES: "1.193", // Pour scores.html + patch-scores.js (Plein Écran Écran 2 Synchrone Sans Bordure v1.193)
+        SCORES: "1.194", // Pour scores.html + patch-scores.js (Maintien Natif Plein Écran Écran 2 v1.194)
         GUIDE: "1.031"   // Pour guide.html
     }
 };
