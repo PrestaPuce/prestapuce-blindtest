@@ -11,7 +11,7 @@ const APP_CONFIG = {
     // 🚀 CENTRALISATION DES VERSIONS (Architecture Modulaire Scindée)
     VERSIONS: {
         CLIENT: "1.320", // Pour index.html + patch-player.js
-        APP: "1.313",    // Pour mj.html + patch-mj-core.js + patch-mj-screen2.js (Verrouillage Podium avant Fin de partie)
+        APP: "1.314",    // Pour mj.html + patch-mj-core.js + patch-mj-screen2.js (Correctif Photo Obligatoire & Verrouillage Podium v1.314)
         REMOTE: "1.166", // Pour remote.html
         SCORES: "1.192", // Pour scores.html + patch-scores.js (Verrouillage Podium avant Fin de partie)
         GUIDE: "1.031"   // Pour guide.html

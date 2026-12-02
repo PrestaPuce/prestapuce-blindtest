@@ -1,5 +1,5 @@
 /* ============================================================================
- * MODULE RÉGIE MJ (COEUR) — patch-mj-core.js (v1.313)
+ * MODULE RÉGIE MJ (COEUR) — patch-mj-core.js (v1.314)
  * - Gardien de présence lastSeen (Web Worker non bridé sous Virtual DJ)
  * - Jingle SOUND_CHAMPION à la prise de main + Flash écran + Halo joueur
  * - Option « 📸 Photo obligatoire » (<select> Nouvelle Salle & Règles + Censure)
@@ -116,7 +116,12 @@
 
             wrap.appendChild(lbl);
             wrap.appendChild(sel);
-            anchor.parentNode.appendChild(wrap);
+            var autoS2Block = (prefix === 'new') ? document.getElementById('new-auto-screen2-block') : null;
+            if (autoS2Block && autoS2Block.parentNode === anchor.parentNode) {
+                anchor.parentNode.insertBefore(wrap, autoS2Block);
+            } else {
+                anchor.parentNode.appendChild(wrap);
+            }
             setRequirePhotoToggleState(prefix, false, false);
         }
 
@@ -206,7 +211,7 @@
                     'body:not(.day-mode) #mj-screen2-dropdown select option {',
                     '  background: #1e293b;',
                     '  color: #ffffff;',
-                    '}',
+                    '}'
                 ].join('\n');
                 document.head.appendChild(st);
             }
@@ -333,8 +338,9 @@
             if (settingsPhotoRef && settingsPhotoCb) {
                 try { settingsPhotoRef.off('value', settingsPhotoCb); } catch (e) {}
             }
+            settingsPhotoRef = null;
             settingsPhotoCb = null;
-            screenCtrlRef = null;
+            alertWatchedRoomRef = null;
             alertStateCb = null;
             alertBuzzerCb = null;
             initialStateHydrated = false;
@@ -380,11 +386,13 @@
                 updateLiveRequirePhotoBadge(req);
             });
 
+            if (isArchived) return;
             alertWatchedRoomRef = rRef;
 
             alertStateCb = rRef.child('gameState').on('value', function(snap) {
                 var val = snap.val();
                 var st = (val && val.status) ? val.status : 'waiting';
+                var wasHydrated = initialStateHydrated;
                 observedStatus = st;
                 initialStateHydrated = true;
 
@@ -419,7 +427,7 @@
                 injectMjAlertStylesAndUI();
                 var res = origAskMjName.apply(this, arguments);
                 setRequirePhotoToggleState('new', false, !!window.isTutoRunning);
-                setAutoScoresToggleUI('new', autoScoresScreen2, !!window.isTutoRunning);
+                return res;
             };
         }
 
@@ -569,7 +577,6 @@
             window.executeQuitRoom = function() {
                 detachMjRoomAlertListeners();
                 updateLiveRequirePhotoBadge(false);
-                closeScreen2MenuDropdown();
                 return origExecQuit.apply(this, arguments);
             };
         }
@@ -591,8 +598,8 @@
                 mjRoomOpenedAt = Date.now();
                 firstSeenByMj = {};
                 injectMjAlertStylesAndUI();
-                suppressNextAutoOpen = true;
                 var res = origLaunchDashboard.apply(this, arguments);
+                if (typeof roomRef !== 'undefined' && roomRef) {
                     if (pendingNewRoomRequirePhoto !== null && !isArchivedArg) {
                         var reqInit = pendingNewRoomRequirePhoto;
                         pendingNewRoomRequirePhoto = null;
