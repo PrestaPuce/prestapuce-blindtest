@@ -1,5 +1,5 @@
 /* ============================================================================
- * MODULE ÉCRAN GÉANT SCORES — patch-scores.js (v1.196)
+ * MODULE ÉCRAN GÉANT SCORES — patch-scores.js (v1.197)
  * - Propulseur Plein Écran Synchrone sans bordure sur Écran 2 & Télémétrie
  * - Synchronisation instantanée du Zoom QR Code (Firebase + BroadcastChannel)
  * - Verrouillage strict du Podium et des Confettis avant la Fin de partie
@@ -143,12 +143,62 @@
             }
         }
 
+        function withFilteredWaitlistScores(fn, selfObj, args) {
+            if (typeof scoresData === 'undefined' || typeof teamsData === 'undefined') {
+                return fn.apply(selfObj, args);
+            }
+            var origScores = scoresData;
+            var origTeams = teamsData;
+            try {
+                var filteredScores = {};
+                var teamHasScoredMember = {};
+                Object.keys(origScores || {}).forEach(function(uid) {
+                    var p = origScores[uid];
+                    if (!p) return;
+                    // Masque sur l'écran géant un joueur en liste d'attente qui n'a pas encore marqué de point
+                    if (p.waitlisted === true && (p.pts || 0) <= 0) {
+                        return;
+                    }
+                    filteredScores[uid] = p;
+                    if (p.teamName && p.teamName !== 'Solo' && (p.pts || 0) > 0) {
+                        teamHasScoredMember[p.teamName] = true;
+                    }
+                });
+
+                var filteredTeams = {};
+                Object.keys(origTeams || {}).forEach(function(tKey) {
+                    var t = origTeams[tKey];
+                    if (!t) return;
+                    // Masque une équipe en liste d'attente qui a 0 point
+                    if (t.waitlisted === true && (t.bonus || 0) <= 0 && (t.frozenScore || 0) <= 0 && !teamHasScoredMember[tKey]) {
+                        return;
+                    }
+                    filteredTeams[tKey] = t;
+                });
+
+                scoresData = filteredScores;
+                teamsData = filteredTeams;
+                return fn.apply(selfObj, args);
+            } finally {
+                scoresData = origScores;
+                teamsData = origTeams;
+            }
+        }
+
         function hookNativeScoresFunctions() {
+            if (typeof window.calculateGlobalScores === 'function' && !window.__calcGlobalHookedV197) {
+                window.__calcGlobalHookedV197 = true;
+                var origCalcGlobal = window.calculateGlobalScores;
+                window.calculateGlobalScores = function() {
+                    return withFilteredWaitlistScores(origCalcGlobal, this, arguments);
+                };
+            }
+
             if (typeof window.updateDisplay === 'function' && !window.__updDispHookedV196) {
                 window.__updDispHookedV196 = true;
                 var origUpdateDisplay = window.updateDisplay;
                 window.updateDisplay = function() {
-                    var res = origUpdateDisplay.apply(this, arguments);
+                    var res = withFilteredWaitlistScores(origUpdateDisplay, this, arguments);
                     syncGiantBuzzerSoloVisibility();
                     return res;
                 };

@@ -10,19 +10,19 @@ const APP_CONFIG = {
 
     // 🚀 CENTRALISATION DES VERSIONS (Architecture Modulaire Scindée)
     VERSIONS: {
-        CLIENT: "1.321", // Pour index.html + patch-player.js (Synchro Version Temps Réel v1.321)
-        APP: "1.319",    // Pour mj.html + patch-mj-core.js + patch-mj-screen2.js (Boutons Fenêtre Windows Mini-Retour 16:9 v1.319)
+        CLIENT: "1.322", // Pour index.html + patch-player.js + patch-player-queue.js (3 Jauges & Salle d'Attente Mobile v1.322)
+        APP: "1.320",    // Pour mj.html + patch-mj-core.js + patch-mj-screen2.js + patch-mj-limits.js (Quotas 3 Jauges & File d'Attente v1.320)
         REMOTE: "1.166", // Pour remote.html
-        SCORES: "1.196", // Pour scores.html + patch-scores.js (Masquage Solo Buzz Géant & Maintien Fenêtre Écran 2 après Échap v1.196)
-        GUIDE: "1.032"   // Pour guide.html + patch-guide.js (Manuel Pro Écran 2, Photo Oblig., Son Buzz & Tour v1.032)
+        SCORES: "1.197", // Pour scores.html + patch-scores.js (Filtrage File d'Attente Écran Géant v1.197)
+        GUIDE: "1.033"   // Pour guide.html + patch-guide.js (Documentation Quotas & File d'Attente v1.033)
     }
 };
 
 /* ============================================================================
  * CHARGEUR MODULAIRE INTELLIGENT BUZ'TA PUCE
  * Charge uniquement le(s) fichier(s) léger(s) correspondant à la page ouverte :
- * - index.html  -> patch-player.js
- * - mj.html     -> patch-mj-core.js + patch-mj-screen2.js
+ * - index.html  -> patch-player.js + patch-player-queue.js
+ * - mj.html     -> patch-mj-core.js + patch-mj-screen2.js + patch-mj-limits.js
  * - scores.html -> patch-scores.js
  * - guide.html  -> patch-guide.js
  * ============================================================================ */
@@ -82,19 +82,23 @@ const APP_CONFIG = {
     } else if (/\/mj(\.html)?$/i.test(path)) {
         loadModuleScript('patch-mj-core.js', APP_CONFIG.VERSIONS.APP, true);
         loadModuleScript('patch-mj-screen2.js', APP_CONFIG.VERSIONS.APP, true);
+        loadModuleScript('patch-mj-limits.js', APP_CONFIG.VERSIONS.APP, true);
     } else if (/\/scores(\.html)?$/i.test(path)) {
         loadModuleScript('patch-scores.js', APP_CONFIG.VERSIONS.SCORES, true);
     } else {
         loadModuleScript('patch-player.js', APP_CONFIG.VERSIONS.CLIENT, true);
+        loadModuleScript('patch-player-queue.js', APP_CONFIG.VERSIONS.CLIENT, true);
     }
 
     // 4. Filet de sécurité DOM au cas où un fichier aurait une URL personnalisée
     origDocAddEvent('DOMContentLoaded', function() {
-        if (document.getElementById('step-game') && document.getElementById('btn-buzz') && !window.__BUZ_PLAYER_PATCH_LOADED) {
-            loadModuleScript('patch-player.js', APP_CONFIG.VERSIONS.CLIENT, false);
+        if (document.getElementById('step-game') && document.getElementById('btn-buzz')) {
+            if (!window.__BUZ_PLAYER_PATCH_LOADED) loadModuleScript('patch-player.js', APP_CONFIG.VERSIONS.CLIENT, false);
+            if (!window.__BUZ_PLAYER_QUEUE_PATCH_LOADED) loadModuleScript('patch-player-queue.js', APP_CONFIG.VERSIONS.CLIENT, false);
         } else if (document.getElementById('screen-dashboard') && document.getElementById('mj-team-lobby-list')) {
             if (!window.__BUZ_MJ_CORE_PATCH_LOADED) loadModuleScript('patch-mj-core.js', APP_CONFIG.VERSIONS.APP, false);
             if (!window.__BUZ_MJ_SCREEN2_PATCH_LOADED) loadModuleScript('patch-mj-screen2.js', APP_CONFIG.VERSIONS.APP, false);
+            if (!window.__BUZ_MJ_LIMITS_PATCH_LOADED) loadModuleScript('patch-mj-limits.js', APP_CONFIG.VERSIONS.APP, false);
         } else if (document.getElementById('giant-buzzer-wrapper') && document.getElementById('podium-screen') && !window.__BUZ_SCORES_PATCH_LOADED) {
             loadModuleScript('patch-scores.js', APP_CONFIG.VERSIONS.SCORES, false);
         } else if (document.getElementById('pane-eco') && document.getElementById('mock-buttons-list') && !window.__BUZ_GUIDE_PATCH_LOADED) {

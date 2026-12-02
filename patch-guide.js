@@ -1,5 +1,5 @@
 /* ============================================================================
- * MODULE MANUEL PRO INTERACTIF — patch-guide.js (v1.032)
+ * MODULE MANUEL PRO INTERACTIF — patch-guide.js (v1.033)
  * - Documentation complète de la Télécommande « 📺 Écran 2 », Carte de Projection
  *   Plein Écran (1 clic / Entrée), Touche Échap maintenue en Fenêtre sur Écran 2,
  *   Mini-Moniteur 16:9 « Retour Régie » & Duplication Écran 1
@@ -15,7 +15,7 @@
     function applyGuideV1032Enhancements() {
         var ver = (typeof APP_CONFIG !== 'undefined' && APP_CONFIG.VERSIONS && APP_CONFIG.VERSIONS.GUIDE)
             ? String(APP_CONFIG.VERSIONS.GUIDE).replace(new RegExp('^v', 'i'), '')
-            : '1.032';
+            : '1.033';
 
         document.title = "Guide d'utilisation Pro - Presta'Puce (v" + ver + ")";
         var vs = document.getElementById('display-guide-version');
@@ -133,6 +133,16 @@
                     ph: 'Les téléphones conservent leur retour court de clic sans jamais rejouer de faux son de victoire en revenant d\'une mise en veille.'
                 },
                 {
+                    id: "b_quotas_waitlist",
+                    cat: "regie",
+                    color: "#0f766e",
+                    label: "⏳ Jauges & File d'Attente",
+                    title: "Limites de Capacité (Joueurs / Équipes / Par Équipe) & File d'Attente FIFO",
+                    mj: "Réglez en Illimité ou fixez un plafond sur les Joueurs max, les Équipes max et les Joueurs max par équipe (les jauges équipes s'effacent en 100 % Solo). Onglets « ⏳ Attente » en direct + bouton « ⚡ Entrer » pour faire passer un VIP.",
+                    tv: "Garde l'Écran Géant parfaitement propre : les joueurs et équipes en file d'attente à 0 pt restent masqués tant qu'ils ne sont pas entrés en jeu.",
+                    ph: "Si une jauge est pleine (nouveau joueur ou retour d'un inactif), affiche un écran « ⏳ Liste d'Attente » avec sa position (#1, #2...) et ouvre automatiquement son buzzer avec vibration dès qu'une place se libère !"
+                },
+                {
                     id: 'b_req_photo',
                     cat: 'regie',
                     color: '#e11d48',
@@ -193,7 +203,7 @@
                     textDark: true,
                     label: '📺 Retour Régie 16:9',
                     title: 'Mini-Moniteur Vidéo Temps Réel dans votre Console MJ',
-                    mj: 'Vignette 16:9 déplaçable à la souris en bas à gauche de votre écran : boutons « ↗ Agrandir », « ➖ Replier » (zéro charge CPU une fois replié) et raccourcis « 🔍 QR », « 🖥️ Dupliquer » et « ⛶ Écran 2 ».',
+                    mj: 'Vignette 16:9 déplaçable à la souris en bas à gauche de votre écran : 3 boutons carrés style Windows en haut à droite (Réduire ▁, Agrandir □ / Restaurer ❐, Fermer ✕) toujours visibles même une fois replié et raccourcis « 🔍 QR », « 🖥️ Dupliquer » et « ⛶ Écran 2 ».',
                     tv: 'Reproduit fidèlement ce que voit le public dans votre dos sans jamais avoir à vous retourner !',
                     ph: 'Vous permet de vérifier d\'un coup d\'œil si le QR Code géant est encore affiché.'
                 },
@@ -229,10 +239,11 @@
                 }
             ];
 
-            // Insère b_sound_mj et b_req_photo au début de 'regie', a_reset_tour à la fin de 'arbitrage', et toute la catégorie 'ecran2'
+            // Insère b_sound_mj, b_quotas_waitlist et b_req_photo au début de 'regie', puis le reste des nouvelles commandes
+            ALL_BUTTONS.unshift(newButtons[2]);
             ALL_BUTTONS.unshift(newButtons[1]);
             ALL_BUTTONS.unshift(newButtons[0]);
-            for (var nb = 2; nb < newButtons.length; nb++) {
+            for (var nb = 3; nb < newButtons.length; nb++) {
                 ALL_BUTTONS.push(newButtons[nb]);
             }
 
@@ -437,6 +448,13 @@
                     title: '🔓 « Chrome ou Safari (Mac) bloque l\'ouverture de la fenêtre Écran 2 ! »',
                     step: 'Ouvrez <b>📺 Écran 2 ➔ ❓ Aide déblocage Pop-up</b> : sur <b>Chrome/Edge</b>, cliquez sur l\'icône de <b>fenêtre barrée rouge à droite de la barre d\'adresse</b> (<i>Toujours autoriser</i>) + activez <i>Gestion des fenêtres</i> à gauche. Sur <b>Safari Mac</b> : <i>Safari ➔ Réglages ➔ Sites web ➔ Fenêtres surgissantes ➔ Autoriser</i>.',
                     badge: '⚡ Action : Menu 📺 Écran 2 → ❓ Aide déblocage Pop-up'
+                },
+                {
+                    id: "sos-waitlist-quotas",
+                    kw: "limite joueurs max equipes max par equipe liste attente file complet remplacer inactif abonnement forfait",
+                    title: "⏳ « Comment éviter une équipe de 40 personnes ou gérer une salle pleine avec file d'attente ? »",
+                    step: "Dans <b>Nouvelle Salle</b> ou <b>⚙️ RÈGLES DU JEU</b>, réglez <b>Joueurs max</b>, <b>Équipes max</b> et/ou <b>Joueurs max par équipe</b> (ex: Max 10/éq.). Dès qu'un joueur actif quitte ou passe en veille, le n°1 de la file d'attente prend automatiquement sa place ! Vous pouvez aussi forcer l'entrée via <b>⚡ Entrer</b> dans l'onglet <b>⏳ Attente</b>.",
+                    badge: "⚡ Action : ⚙️ Règles du jeu → Jauges Max / Onglet ⏳ Attente"
                 },
                 {
                     id: 'sos-photo-oblig',

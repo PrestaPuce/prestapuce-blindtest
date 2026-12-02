@@ -1,5 +1,5 @@
 /* ============================================================================
- * MODULE JOUEURS BUZ'TA PUCE — patch-player.js (v1.321)
+ * MODULE JOUEURS BUZ'TA PUCE — patch-player.js (v1.322)
  * - Présence temps réel One UI 9 / iOS (onDisconnect, blur, keepalive, lastSeen)
  * - Silence reconnexion & blindage des 5 scénarios limites de reconnexion
  * - Terminologie « Tour » & Option « 📸 Photo obligatoire » (Selfie / Galerie)
@@ -77,7 +77,8 @@
             kickedByMj: false,
             recoveryRequest: null,
             sessionID: null,
-            avatarCensored: false
+            avatarCensored: false,
+            waitlisted: false
         };
 
         if (!window.mySessionID) {
@@ -636,9 +637,11 @@
             var key = ctx.roomID + "/" + ctx.myUserID;
             if (!force && onDisconnectArmedKey === key) return;
             try {
-                ctx.roomRef.child('players/' + ctx.myUserID).onDisconnect().update({
-                    active: false
-                });
+                ctx.roomRef.child('players/' + ctx.myUserID).onDisconnect().update(
+                    (livePlayerSnap.waitlisted || window.__buzIsWaitlistedMode)
+                        ? { active: false, waitlisted: null, waitlistReason: null }
+                        : { active: false }
+                );
                 onDisconnectArmedKey = key;
             } catch (e) {}
         }
@@ -716,6 +719,17 @@
                                 return;
                             }
                             if (p.recoveryRequest && p.recoveryRequest !== 'validated') return;
+                            if (p.waitlisted === true || window.__buzIsWaitlistedMode) {
+                                armServerOnDisconnect(c, true);
+                                c.roomRef.child('players/' + c.myUserID).update({
+                                    lastSeen: firebase.database.ServerValue.TIMESTAMP
+                                });
+                                return;
+                            }
+                            if (typeof window.__buzRequestActiveSeatOrQueue === 'function' && window.__buzHasAnyRoomLimit && window.__buzHasAnyRoomLimit()) {
+                                window.__buzRequestActiveSeatOrQueue(c, p, true);
+                                return;
+                            }
                             armServerOnDisconnect(c, true);
                             c.roomRef.child('players/' + c.myUserID).update({
                                 active: true,
@@ -738,6 +752,13 @@
                 var c = getCtx();
                 if (!c || !isTrackableScreen(c)) return;
                 if (livePlayerSnap.recoveryRequest && livePlayerSnap.recoveryRequest !== 'validated') return;
+                if (livePlayerSnap.waitlisted || window.__buzIsWaitlistedMode) return;
+                var stepRecCheck = document.getElementById('step-reconnect');
+                if (stepRecCheck && stepRecCheck.classList.contains('active') && window.__buzHasAnyRoomLimit && window.__buzHasAnyRoomLimit()) return;
+                if (typeof window.__buzRequestActiveSeatOrQueue === 'function' && window.__buzHasAnyRoomLimit && window.__buzHasAnyRoomLimit()) {
+                    window.__buzRequestActiveSeatOrQueue(c, null, false);
+                    return;
+                }
                 armServerOnDisconnect(c, true);
                 try {
                     c.roomRef.child('players/' + c.myUserID).update({
@@ -778,12 +799,13 @@
                     livePlayerSnap.recoveryRequest = d.recoveryRequest || null;
                     livePlayerSnap.sessionID = d.sessionID || null;
                     livePlayerSnap.avatarCensored = (d.avatarCensored === true);
+                    livePlayerSnap.waitlisted = (d.waitlisted === true);
 
                     if (livePlayerSnap.banned || livePlayerSnap.kickedByMj) {
                         disarmServerOnDisconnect(c);
                     } else if (!isBackgrounded && !document.hidden && document.visibilityState === 'visible') {
                         armServerOnDisconnect(c, false);
-                        if (d.active === false && isTrackableScreen(c) && !(d.recoveryRequest && d.recoveryRequest !== 'validated')) {
+                        if (d.active === false && d.waitlisted !== true && !window.__buzIsWaitlistedMode && isTrackableScreen(c) && !(d.recoveryRequest && d.recoveryRequest !== 'validated')) {
                             scheduleVisibleSelfHeal(c);
                         }
                     }
@@ -796,6 +818,7 @@
                     livePlayerSnap.recoveryRequest = null;
                     livePlayerSnap.sessionID = null;
                     livePlayerSnap.avatarCensored = false;
+                    livePlayerSnap.waitlisted = false;
                     disarmServerOnDisconnect(c);
                 }
             });
@@ -809,8 +832,10 @@
 
             var stepGame = document.getElementById('step-game');
             var stepReconnect = document.getElementById('step-reconnect');
+            var stepWaitlist = document.getElementById('step-waitlist');
             var onGameScreen = (stepGame && stepGame.classList.contains('active')) ||
                                (stepReconnect && stepReconnect.classList.contains('active')) ||
+                               (stepWaitlist && stepWaitlist.classList.contains('active')) ||
                                (ctx.isEditing === true);
             if (!onGameScreen) return false;
 
@@ -823,8 +848,11 @@
                 if (typeof firebase === 'undefined' || !firebase.app) return;
                 var dbUrl = firebase.app().options.databaseURL;
                 if (!dbUrl) return;
-                dbUrl = dbUrl.replace(/\/$/, '');
-                var url = dbUrl + '/rooms/' + encodeURIComponent(ctx.roomID) + '/players/' + encodeURIComponent(ctx.myUserID) + '/active.json';
+                dbUrl = dbUrl.replace(new RegExp('/$'), '');
+                var wasInQueue = !!(livePlayerSnap.waitlisted || window.__buzIsWaitlistedMode);
+                var url = wasInQueue
+                    ? (dbUrl + '/rooms/' + encodeURIComponent(ctx.roomID) + '/players/' + encodeURIComponent(ctx.myUserID) + '.json')
+                    : (dbUrl + '/rooms/' + encodeURIComponent(ctx.roomID) + '/players/' + encodeURIComponent(ctx.myUserID) + '/active.json');
                 if (cachedAuthToken) {
                     url += '?auth=' + encodeURIComponent(cachedAuthToken);
                 }
@@ -832,12 +860,19 @@
                     try { leaveAbortCtrl.abort(); } catch (e) {}
                 }
                 leaveAbortCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-                var opts = {
-                    method: 'PUT',
-                    keepalive: true,
-                    headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-                    body: 'false'
-                };
+                var opts = wasInQueue
+                    ? {
+                        method: 'PATCH',
+                        keepalive: true,
+                        headers: { 'Content-Type': 'application/json;charset=UTF-8' },
+                        body: JSON.stringify({ active: false, waitlisted: null, waitlistReason: null })
+                    }
+                    : {
+                        method: 'PUT',
+                        keepalive: true,
+                        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+                        body: 'false'
+                    };
                 if (leaveAbortCtrl) opts.signal = leaveAbortCtrl.signal;
                 fetch(url, opts).catch(function() {});
             } catch (e) {}
@@ -949,6 +984,17 @@
                 if (p.recoveryRequest && p.recoveryRequest !== 'validated') return;
 
                 var cNow = getCtx();
+                var stepRecNow = document.getElementById('step-reconnect');
+                if (stepRecNow && stepRecNow.classList.contains('active') && window.__buzHasAnyRoomLimit && window.__buzHasAnyRoomLimit()) {
+                    ctx.roomRef.child('players/' + ctx.myUserID).update({
+                        lastSeen: firebase.database.ServerValue.TIMESTAMP
+                    });
+                    return;
+                }
+                if (typeof window.__buzRequestActiveSeatOrQueue === 'function' && (window.__buzIsWaitlistedMode || p.waitlisted === true || (window.__buzHasAnyRoomLimit && window.__buzHasAnyRoomLimit()))) {
+                    window.__buzRequestActiveSeatOrQueue(cNow, p, true);
+                    return;
+                }
                 armServerOnDisconnect(cNow, true);
 
                 ctx.roomRef.child('players/' + ctx.myUserID).update({
@@ -1024,6 +1070,7 @@
                 }
                 ensureRoomSettingsWatcher(ctx);
 
+                var hasLimitsNow = !!(window.__buzHasAnyRoomLimit && window.__buzHasAnyRoomLimit());
                 if (ctx && ctx.roomRef && ctx.roomID && ctx.myUserID) {
                     var claimKey = ctx.roomID + "/" + ctx.myUserID;
                     ctx.roomRef.child('players/' + ctx.myUserID).once('value', function(s) {
@@ -1031,17 +1078,32 @@
                         if (d && d.name && d.name !== "undefined") {
                             hydrateLocalPlayerStateFromRoomData(d);
                             claimedSessionKey = claimKey;
-                            ctx.roomRef.child('players/' + ctx.myUserID).update({
-                                active: true,
+                            var updObj = {
                                 sessionID: window.mySessionID,
                                 lastSeen: firebase.database.ServerValue.TIMESTAMP,
                                 recoveryRequest: null
-                            });
+                            };
+                            if (hasLimitsNow) {
+                                // Si des jauges sont actives, on ne force pas active:true tant qu'il n'a pas cliqué sur "Retourner au buzzer"
+                                updObj.active = (d.active === true && d.waitlisted !== true);
+                            } else {
+                                updObj.active = true;
+                            }
+                            ctx.roomRef.child('players/' + ctx.myUserID).update(updObj);
                         }
                     });
                 }
 
                 var res = origShowReconnect.apply(this, arguments);
+                if (hasLimitsNow && ctx && ctx.roomRef && ctx.myUserID) {
+                    // Neutralise le active:true synchrone écrit par index-core.js si le joueur était inactif !
+                    ctx.roomRef.child('players/' + ctx.myUserID).once('value', function(s2) {
+                        var d2 = s2.val();
+                        if (d2 && d2.waitlisted === true) {
+                            ctx.roomRef.child('players/' + ctx.myUserID).update({ active: false });
+                        }
+                    });
+                }
                 var ctxAfter = getCtx();
                 ensurePlayerWatcher(ctxAfter);
                 startHeartbeatLoop();
@@ -1071,6 +1133,10 @@
                                 return;
                             }
                             claimedSessionKey = ctx.roomID + "/" + ctx.myUserID;
+                            if (typeof window.__buzHandleResumeOrLaunch === 'function') {
+                                window.__buzHandleResumeOrLaunch(ctx, d, true);
+                                return;
+                            }
                             try {
                                 snap.ref.update({
                                     active: true,
@@ -1112,6 +1178,7 @@
                         c.roomRef.child('players/' + c.myUserID).once('value', function(s) {
                             var d = s.val();
                             if (d && d.name && !d.banned && !d.kickedByMj && !isBackgrounded && !isSessionReplaced) {
+                                if (d.waitlisted === true || window.__buzIsWaitlistedMode) return;
                                 claimedSessionKey = c.roomID + "/" + c.myUserID;
                                 armServerOnDisconnect(c, true);
                                 c.roomRef.child('players/' + c.myUserID).update({
