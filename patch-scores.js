@@ -1,5 +1,5 @@
 /* ============================================================================
- * MODULE ÉCRAN GÉANT SCORES — patch-scores.js (v1.195)
+ * MODULE ÉCRAN GÉANT SCORES — patch-scores.js (v1.196)
  * - Propulseur Plein Écran Synchrone sans bordure sur Écran 2 & Télémétrie
  * - Synchronisation instantanée du Zoom QR Code (Firebase + BroadcastChannel)
  * - Verrouillage strict du Podium et des Confettis avant la Fin de partie
@@ -54,8 +54,14 @@
             s2L: parseInt(urlParams.get('s2L') || '1920', 10),
             s2T: parseInt(urlParams.get('s2T') || '0', 10),
             s2W: parseInt(urlParams.get('s2W') || '1920', 10),
-            s2H: parseInt(urlParams.get('s2H') || '1080', 10)
+            s2H: parseInt(urlParams.get('s2H') || '1080', 10),
+            s2AL: parseInt(urlParams.get('s2AL') || urlParams.get('s2L') || '1920', 10),
+            s2AT: parseInt(urlParams.get('s2AT') || urlParams.get('s2T') || '0', 10),
+            s2AW: parseInt(urlParams.get('s2AW') || urlParams.get('s2W') || '1920', 10),
+            s2AH: parseInt(urlParams.get('s2AH') || urlParams.get('s2H') || '1040', 10)
         };
+        var wasFullscreenOnScreen2 = false;
+        var suppressAutoScreen2Restore = false;
 
         var bc = null;
         try {
@@ -123,7 +129,32 @@
         }
 
         // Synchronise les clics directs effectués sur scores.html (ou Clone 1 / PiP) vers Firebase & les autres écrans
+        function syncGiantBuzzerSoloVisibility() {
+            var gTeamEl = document.getElementById('giant-buzzer-team');
+            if (!gTeamEl) return;
+            var rowEl = gTeamEl.parentNode;
+            var isSoloOnly = !!(window.roomSettings && window.roomSettings.gameMode === 'solo_only');
+            if (isSoloOnly) {
+                gTeamEl.style.display = 'none';
+                if (rowEl && rowEl.id !== 'giant-buzzer-display') rowEl.style.display = 'none';
+            } else {
+                gTeamEl.style.display = '';
+                if (rowEl && rowEl.id !== 'giant-buzzer-display') rowEl.style.display = 'flex';
+            }
+        }
+
         function hookNativeScoresFunctions() {
+            if (typeof window.updateDisplay === 'function' && !window.__updDispHookedV196) {
+                window.__updDispHookedV196 = true;
+                var origUpdateDisplay = window.updateDisplay;
+                window.updateDisplay = function() {
+                    var res = origUpdateDisplay.apply(this, arguments);
+                    syncGiantBuzzerSoloVisibility();
+                    return res;
+                };
+                syncGiantBuzzerSoloVisibility();
+            }
+
             if (typeof window.toggleQRZoom === 'function' && !window.__qrHookedV191) {
                 window.__qrHookedV191 = true;
                 var origToggleQr = window.toggleQRZoom;
@@ -487,9 +518,10 @@
 
                 document.getElementById('btn-keep-win-s2').onclick = function() {
                     hideFsLauncherOverlay();
+                    var ext = findExternalScreenObject(scoresScreenDetails);
                     try {
-                        window.moveTo(geomState.s2L, geomState.s2T);
-                        window.resizeTo(geomState.s2W, geomState.s2H);
+                        window.moveTo(ext ? ext.availLeft : geomState.s2AL, ext ? ext.availTop : geomState.s2AT);
+                        window.resizeTo(ext ? ext.availWidth : geomState.s2AW, ext ? ext.availHeight : geomState.s2AH);
                     } catch (e) {}
                     setTimeout(function() {
                         syncWindowedFullscreenPillVisibility();
@@ -569,6 +601,10 @@
                         geomState.s2T = (typeof d.payload.s2Top === 'number') ? d.payload.s2Top : geomState.s2T;
                         geomState.s2W = (typeof d.payload.s2Width === 'number') ? d.payload.s2Width : geomState.s2W;
                         geomState.s2H = (typeof d.payload.s2Height === 'number') ? d.payload.s2Height : geomState.s2H;
+                        if (typeof d.payload.s2AvailLeft === 'number') geomState.s2AL = d.payload.s2AvailLeft;
+                        if (typeof d.payload.s2AvailTop === 'number') geomState.s2AT = d.payload.s2AvailTop;
+                        if (typeof d.payload.s2AvailWidth === 'number') geomState.s2AW = d.payload.s2AvailWidth;
+                        if (typeof d.payload.s2AvailHeight === 'number') geomState.s2AH = d.payload.s2AvailHeight;
                     }
                     showFsLauncherOnScreen1();
                     break;
@@ -578,10 +614,10 @@
                     break;
 
                 case 'EXIT_FULLSCREEN':
+                    suppressAutoScreen2Restore = true;
+                    wasFullscreenOnScreen2 = false;
                     hideFsLauncherOverlay();
                     var restoreAfterExit = function() {
-                        var pillHide = document.getElementById('fs-restore-pill');
-                        if (pillHide) pillHide.style.display = 'none';
                         if (d.payload && typeof d.payload.left === 'number') {
                             try {
                                 window.moveTo(d.payload.left, d.payload.top);
@@ -589,10 +625,10 @@
                             } catch (e) {}
                         }
                         setTimeout(function() {
-                            var pillHide2 = document.getElementById('fs-restore-pill');
-                            if (pillHide2) pillHide2.style.display = 'none';
+                            suppressAutoScreen2Restore = false;
+                            syncWindowedFullscreenPillVisibility();
                             emitTelemetry(false);
-                        }, 120);
+                        }, 140);
                     };
                     if (document.fullscreenElement && document.exitFullscreen) {
                         try {
@@ -604,17 +640,21 @@
                     break;
 
                 case 'MOVE_WINDOW':
+                    suppressAutoScreen2Restore = true;
+                    wasFullscreenOnScreen2 = false;
                     hideFsLauncherOverlay();
                     if (d.payload) {
                         targetScrParam = d.payload.targetScreen || targetScrParam;
                         var doMove = function() {
-                            var pillHide3 = document.getElementById('fs-restore-pill');
-                            if (pillHide3) pillHide3.style.display = 'none';
                             try {
                                 window.moveTo(d.payload.left, d.payload.top);
                                 window.resizeTo(d.payload.width, d.payload.height);
                             } catch (e) {}
-                            setTimeout(function() { emitTelemetry(false); }, 150);
+                            setTimeout(function() {
+                                suppressAutoScreen2Restore = false;
+                                syncWindowedFullscreenPillVisibility();
+                                emitTelemetry(false);
+                            }, 160);
                         };
                         if (document.fullscreenElement && document.exitFullscreen) {
                             document.exitFullscreen().then(doMove).catch(doMove);
@@ -699,11 +739,47 @@
             handleIncomingMjCommand(ev.data);
         }, false);
 
-        origDocAddEvent('fullscreenchange', function() {
-            if (isTrulyBorderlessFullscreen()) hideFsLauncherOverlay();
+        function restoreWindowedOnScreen2AfterEscape() {
+            if (instanceType !== 'main') return;
+            var ext = findExternalScreenObject(scoresScreenDetails);
+            var wL = ext ? ext.availLeft : geomState.s2AL;
+            var wT = ext ? ext.availTop : geomState.s2AT;
+            var wW = ext ? ext.availWidth : geomState.s2AW;
+            var wH = ext ? ext.availHeight : geomState.s2AH;
+
+            var applyScreen2Win = function() {
+                if (isTrulyBorderlessFullscreen() || launcherVisible) return;
+                try {
+                    window.moveTo(Math.round(wL), Math.round(wT));
+                    window.resizeTo(Math.round(wW), Math.round(wH));
+                } catch (e) {}
+                syncWindowedFullscreenPillVisibility();
+                emitTelemetry(false);
+            };
+
+            applyScreen2Win();
+            setTimeout(applyScreen2Win, 70);
+            setTimeout(applyScreen2Win, 200);
+        }
+
+        function onAnyFullscreenStateChange() {
+            if (isTrulyBorderlessFullscreen()) {
+                hideFsLauncherOverlay();
+                if (detectIfOnSecondaryScreen() || targetScrParam === 2) {
+                    wasFullscreenOnScreen2 = true;
+                }
+            } else if (wasFullscreenOnScreen2 && !suppressAutoScreen2Restore) {
+                // Touche Échap pressée depuis le Plein Écran de l'Écran 2 :
+                // on passe proprement en Mode Fenêtre sur l'Écran 2 au lieu de revenir sur l'Écran 1 !
+                wasFullscreenOnScreen2 = false;
+                restoreWindowedOnScreen2AfterEscape();
+                return;
+            }
             syncWindowedFullscreenPillVisibility();
             emitTelemetry(false);
-        }, false);
+        }
+
+        origDocAddEvent('fullscreenchange', onAnyFullscreenStateChange, false);
         window.addEventListener('resize', function() {
             if (isTrulyBorderlessFullscreen()) hideFsLauncherOverlay();
             emitTelemetry(false);
@@ -735,11 +811,7 @@
             }
         } catch (e) {}
 
-        origDocAddEvent('webkitfullscreenchange', function() {
-            if (isTrulyBorderlessFullscreen()) hideFsLauncherOverlay();
-            syncWindowedFullscreenPillVisibility();
-            emitTelemetry(false);
-        }, false);
+        origDocAddEvent('webkitfullscreenchange', onAnyFullscreenStateChange, false);
 
         if (wantAutoFs && instanceType === 'main') {
             showFsLauncherOnScreen1();

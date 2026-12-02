@@ -1,5 +1,5 @@
 /* ============================================================================
- * MODULE RÉGIE MJ (COEUR) — patch-mj-core.js (v1.317)
+ * MODULE RÉGIE MJ (COEUR) — patch-mj-core.js (v1.318)
  * - Gardien de présence lastSeen (Web Worker non bridé sous Virtual DJ)
  * - Jingle SOUND_CHAMPION à la prise de main + Flash écran + Halo joueur
  * - Option « 📸 Photo obligatoire » (<select> Nouvelle Salle & Règles + Censure)
@@ -84,6 +84,57 @@
             if (!badge) return;
             badge.style.display = required ? 'inline-block' : 'none';
         }
+
+        // Point 1 : Renommage automatique de « 🧹 Reset Titre » en « 🧹 Reset Tour »
+        function applyResetTourButtonLabel() {
+            var resetBtn = document.querySelector('button[onclick*="fullReset"]');
+            if (resetBtn) {
+                if (resetBtn.innerText.indexOf('Reset Titre') !== -1) {
+                    resetBtn.innerHTML = '🧹 Reset Tour';
+                }
+                resetBtn.title = 'Réinitialiser tous les buzzers et débloquer tout le monde pour un nouveau tour';
+            }
+        }
+
+        // Point 2A : Masquage automatique de « Solo » sous le pseudo dans #player-box en mode 100 % Solo
+        function syncMjWinnerSoloTag() {
+            var pTeamEl = document.getElementById('p-team');
+            if (!pTeamEl) return;
+            var isSoloOnly = !!(window.roomSettings && window.roomSettings.gameMode === 'solo_only');
+            if (isSoloOnly) {
+                pTeamEl.style.display = 'none';
+            } else {
+                var txt = (pTeamEl.innerText || '').trim();
+                var hasImg = !!pTeamEl.querySelector('img');
+                if (!txt && !hasImg && typeof currentPlayer !== 'undefined' && currentPlayer) {
+                    pTeamEl.innerHTML = 'Solo';
+                }
+                pTeamEl.style.display = 'flex';
+            }
+        }
+
+        // Point 3 : Nettoyage intégral de toutes les modales, menus déroulants et panneaux ouverts lors d'un retour à l'accueil / suppression de salle
+        function closeAllOpenMjModalsAndPanels() {
+            var modalIds = [
+                'modal-room-settings', 'modal-team-edit', 'modal-edit-player',
+                'modal-restore-team', 'modal-library', 'modal-bg-library',
+                'modal-about', 'modal-mj-confirm', 'overlay-remote-qr',
+                'overlay-guide', 'univ-lightbox'
+            ];
+            modalIds.forEach(function(id) {
+                var el = document.getElementById(id);
+                if (el) el.style.display = 'none';
+            });
+            var gdd = document.getElementById('global-dropdown');
+            if (gdd) gdd.style.display = 'none';
+            if (typeof window.closeGlobalDropdown === 'function') {
+                try { window.closeGlobalDropdown(); } catch (e) {}
+            }
+            if (typeof window.__closeAllScreen2Overlays === 'function') {
+                try { window.__closeAllScreen2Overlays(); } catch (e) {}
+            }
+        }
+        window.__closeAllOpenMjModalsAndPanels = closeAllOpenMjModalsAndPanels;
 
         function injectRequirePhotoControl(prefix, anchorContainerId, labelSize) {
             if (document.getElementById(prefix + '-require-photo-block')) return;
@@ -258,6 +309,8 @@
                 liveRules.appendChild(bPhoto);
             }
 
+            applyResetTourButtonLabel();
+            syncMjWinnerSoloTag();
         }
 
         function syncSoundToggleButtonUI() {
@@ -376,14 +429,17 @@
             detachMjRoomAlertListeners();
             if (!rRef) return;
 
-            // Synchronisation temps réel du badge "📸 Photo Oblig."
-            settingsPhotoRef = rRef.child('settings/requirePhoto');
+            // Synchronisation temps réel des règles (Photo Obligatoire + Masquage Solo en 100% Solo)
+            settingsPhotoRef = rRef.child('settings');
             settingsPhotoCb = settingsPhotoRef.on('value', function(snap) {
                 if (window.isSandboxMode) return;
-                var req = (snap.val() === true);
+                var sVal = snap.val() || {};
+                var req = (sVal.requirePhoto === true);
                 if (!window.roomSettings) window.roomSettings = {};
                 window.roomSettings.requirePhoto = req;
+                if (sVal.gameMode) window.roomSettings.gameMode = sVal.gameMode;
                 updateLiveRequirePhotoBadge(req);
+                syncMjWinnerSoloTag();
             });
 
             if (isArchived) return;
@@ -416,6 +472,7 @@
                     setWinnerBoxGlow(true);
                     return;
                 }
+                syncMjWinnerSoloTag();
                 evaluateLiveTakeControl();
             });
         }
@@ -463,6 +520,7 @@
                 if (!window.roomSettings) window.roomSettings = {};
                 window.roomSettings.requirePhoto = reqPhoto;
                 updateLiveRequirePhotoBadge(reqPhoto);
+                syncMjWinnerSoloTag();
                 if (!window.isSandboxMode && typeof roomRef !== 'undefined' && roomRef) {
                     try {
                         roomRef.child('settings/requirePhoto').set(reqPhoto);
@@ -533,6 +591,7 @@
             var origSimuClick = window.simuClickBuzzer;
             window.simuClickBuzzer = function() {
                 var res = origSimuClick.apply(this, arguments);
+                syncMjWinnerSoloTag();
                 syncSandboxAlertState();
                 return res;
             };
@@ -572,12 +631,45 @@
             };
         }
 
+        var pTeamNode = document.getElementById('p-team');
+        if (pTeamNode && typeof MutationObserver !== 'undefined') {
+            new MutationObserver(function() {
+                syncMjWinnerSoloTag();
+            }).observe(pTeamNode, { childList: true, characterData: true, subtree: true });
+        }
+
         if (typeof window.executeQuitRoom === 'function') {
             var origExecQuit = window.executeQuitRoom;
             window.executeQuitRoom = function() {
                 detachMjRoomAlertListeners();
                 updateLiveRequirePhotoBadge(false);
+                closeAllOpenMjModalsAndPanels();
                 return origExecQuit.apply(this, arguments);
+            };
+        }
+
+        if (typeof window.backupAndDestroyRoom === 'function') {
+            var origBackupDestroy = window.backupAndDestroyRoom;
+            window.backupAndDestroyRoom = function(targetRoomID) {
+                if (typeof roomID !== 'undefined' && String(targetRoomID) === String(roomID)) {
+                    detachMjRoomAlertListeners();
+                    updateLiveRequirePhotoBadge(false);
+                    closeAllOpenMjModalsAndPanels();
+                    if (typeof window.__cleanupScreen2OnRoomDestroy === 'function') {
+                        try { window.__cleanupScreen2OnRoomDestroy(); } catch (e) {}
+                    }
+                }
+                return origBackupDestroy.apply(this, arguments);
+            };
+        }
+
+        if (typeof window.checkUserRoom === 'function') {
+            var origCheckUserRoom = window.checkUserRoom;
+            window.checkUserRoom = function() {
+                detachMjRoomAlertListeners();
+                updateLiveRequirePhotoBadge(false);
+                closeAllOpenMjModalsAndPanels();
+                return origCheckUserRoom.apply(this, arguments);
             };
         }
 

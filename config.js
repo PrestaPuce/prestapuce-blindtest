@@ -11,10 +11,10 @@ const APP_CONFIG = {
     // 🚀 CENTRALISATION DES VERSIONS (Architecture Modulaire Scindée)
     VERSIONS: {
         CLIENT: "1.321", // Pour index.html + patch-player.js (Synchro Version Temps Réel v1.321)
-        APP: "1.317",    // Pour mj.html + patch-mj-core.js + patch-mj-screen2.js (Guide Pop-up Multi-Navigateurs & Launchpad Écran 2 v1.317)
+        APP: "1.318",    // Pour mj.html + patch-mj-core.js + patch-mj-screen2.js (Reset Tour, Masquage Solo, Fermeture Modales & Échap Écran 2 v1.318)
         REMOTE: "1.166", // Pour remote.html
-        SCORES: "1.195", // Pour scores.html + patch-scores.js (Plein Écran Sans Bordure & Version Auto v1.195)
-        GUIDE: "1.031"   // Pour guide.html
+        SCORES: "1.196", // Pour scores.html + patch-scores.js (Masquage Solo Buzz Géant & Maintien Fenêtre Écran 2 après Échap v1.196)
+        GUIDE: "1.032"   // Pour guide.html + patch-guide.js (Manuel Pro Écran 2, Photo Oblig., Son Buzz & Tour v1.032)
     }
 };
 
@@ -24,6 +24,7 @@ const APP_CONFIG = {
  * - index.html  -> patch-player.js
  * - mj.html     -> patch-mj-core.js + patch-mj-screen2.js
  * - scores.html -> patch-scores.js
+ * - guide.html  -> patch-guide.js
  * ============================================================================ */
 (function() {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -73,7 +74,10 @@ const APP_CONFIG = {
 
     // 3. Détection rapide par URL dès <head> (téléchargement parallèle sans latence via defer)
     var path = (window.location.pathname || '').toLowerCase();
-    if (/\/(remote|guide)(\.html)?$/i.test(path)) {
+    if (/\/remote(\.html)?$/i.test(path)) {
+        return;
+    } else if (/\/guide(\.html)?$/i.test(path)) {
+        loadModuleScript('patch-guide.js', APP_CONFIG.VERSIONS.GUIDE, true);
         return;
     } else if (/\/mj(\.html)?$/i.test(path)) {
         loadModuleScript('patch-mj-core.js', APP_CONFIG.VERSIONS.APP, true);
@@ -93,6 +97,8 @@ const APP_CONFIG = {
             if (!window.__BUZ_MJ_SCREEN2_PATCH_LOADED) loadModuleScript('patch-mj-screen2.js', APP_CONFIG.VERSIONS.APP, false);
         } else if (document.getElementById('giant-buzzer-wrapper') && document.getElementById('podium-screen') && !window.__BUZ_SCORES_PATCH_LOADED) {
             loadModuleScript('patch-scores.js', APP_CONFIG.VERSIONS.SCORES, false);
+        } else if (document.getElementById('pane-eco') && document.getElementById('mock-buttons-list') && !window.__BUZ_GUIDE_PATCH_LOADED) {
+            loadModuleScript('patch-guide.js', APP_CONFIG.VERSIONS.GUIDE, false);
         }
     }, false);
 })();

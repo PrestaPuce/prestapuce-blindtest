@@ -1,5 +1,5 @@
 /* ============================================================================
- * MODULE RÉGIE MJ (DOUBLE ÉCRAN & RETOUR VIDÉO) — patch-mj-screen2.js (v1.317)
+ * MODULE RÉGIE MJ (DOUBLE ÉCRAN & RETOUR VIDÉO) — patch-mj-screen2.js (v1.318)
  * - Télécommande « 📺 Écran 2 » à l'aveugle, Plein Écran & Synchro QR Code
  * - Mini-moniteur 16:9 « Retour Régie » déplaçable & Duplication sur Écran 1
  * - Verrouillage strict du Podium, Classement final & Confettis avant endGame
@@ -557,7 +557,11 @@
                     s2Left: Math.round(geo.fullLeft),
                     s2Top: Math.round(geo.fullTop),
                     s2Width: Math.round(geo.fullWidth),
-                    s2Height: Math.round(geo.fullHeight)
+                    s2Height: Math.round(geo.fullHeight),
+                    s2AvailLeft: Math.round(geo.left),
+                    s2AvailTop: Math.round(geo.top),
+                    s2AvailWidth: Math.round(geo.width),
+                    s2AvailHeight: Math.round(geo.height)
                 });
                 return true;
             }
@@ -581,7 +585,11 @@
                 's2L=' + Math.round(geo.fullLeft),
                 's2T=' + Math.round(geo.fullTop),
                 's2W=' + Math.round(geo.fullWidth),
-                's2H=' + Math.round(geo.fullHeight)
+                's2H=' + Math.round(geo.fullHeight),
+                's2AL=' + Math.round(geo.left),
+                's2AT=' + Math.round(geo.top),
+                's2AW=' + Math.round(geo.width),
+                's2AH=' + Math.round(geo.height)
             ].join('&');
             var url = buildScoresRoomUrlForId(rId, extra);
 
@@ -1865,20 +1873,55 @@
             };
         }
 
+        function cleanupAllScreen2ModalsAndClone() {
+            closeScreen2MenuDropdown();
+            hideBrowserPopupHelpModal();
+            closeClone1LargeOverlay();
+            var dashPodBar = document.getElementById('mj-remote-podium-bar');
+            if (dashPodBar) dashPodBar.style.display = 'none';
+            if (scoresClone1Win && !scoresClone1Win.closed) {
+                try { scoresClone1Win.close(); } catch (e) {}
+            }
+            scoresClone1Win = null;
+        }
+        window.__closeAllScreen2Overlays = cleanupAllScreen2ModalsAndClone;
+
+        window.__cleanupScreen2OnRoomDestroy = function() {
+            detachScreen2RoomListeners();
+            cleanupAllScreen2ModalsAndClone();
+            // Ferme également l'écran des scores de la salle détruite
+            sendCmdToScores('CLOSE_WINDOW', {});
+            if (scoresPopupWin && !scoresPopupWin.closed) {
+                try { scoresPopupWin.close(); } catch (e) {}
+            }
+            scoresPopupWin = null;
+            remoteScoresTelemetry.alive = false;
+            remoteScoresTelemetry.fullscreen = false;
+            setTimeout(function() {
+                syncPipMonitorState();
+                refreshScreen2StatusUI();
+            }, 60);
+        };
+
         if (typeof window.executeQuitRoom === 'function') {
             var origExecQuitS2 = window.executeQuitRoom;
             window.executeQuitRoom = function() {
                 detachScreen2RoomListeners();
-                closeScreen2MenuDropdown();
-                var dashPodBar = document.getElementById('mj-remote-podium-bar');
-                if (dashPodBar) dashPodBar.style.display = 'none';
-                closeClone1LargeOverlay();
-                if (scoresClone1Win && !scoresClone1Win.closed) {
-                    try { scoresClone1Win.close(); } catch (e) {}
-                }
+                cleanupAllScreen2ModalsAndClone();
                 var resQuit = origExecQuitS2.apply(this, arguments);
                 syncPipMonitorState();
                 return resQuit;
+            };
+        }
+
+        if (typeof window.checkUserRoom === 'function') {
+            var origCheckUserRoomS2 = window.checkUserRoom;
+            window.checkUserRoom = function() {
+                detachScreen2RoomListeners();
+                cleanupAllScreen2ModalsAndClone();
+                var resHub = origCheckUserRoomS2.apply(this, arguments);
+                setTimeout(syncPipMonitorState, 50);
+                return resHub;
             };
         }
 
