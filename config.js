@@ -10,9 +10,9 @@ const APP_CONFIG = {
 
     // 🚀 CENTRALISATION DES VERSIONS (Architecture Modulaire Scindée)
     VERSIONS: {
-        CLIENT: "1.324", // index.html + patch-player.js + patch-player-queue.js + patch-net-guard.js (Bouclier Réseau Anti-Saturation v1.323)
-        APP: "1.322",    // mj.html + patch-mj-core.js + patch-mj-screen2.js + patch-mj-limits.js + patch-net-guard.js (Arbitre openSeq & Stabilité v1.321)
-        REMOTE: "1.168", // remote.html + patch-net-guard.js (Bouton Zoom/Réduction QR Écran 2 + Synchro openSeq v1.168)
+        CLIENT: "1.325", // index.html + patch-player.js + patch-player-queue.js + patch-net-guard.js (Héritage d'état équipe & Anti-Triche v1.325)
+        APP: "1.323",    // mj.html + patch-mj-core.js + patch-mj-screen2.js + patch-mj-limits.js + patch-net-guard.js (Visuel Blocages Tour & blockedTeams v1.323)
+        REMOTE: "1.169", // remote.html + patch-net-guard.js (Synchro blockedTeams & Zoom QR Écran 2 v1.169)
         SCORES: "1.197", // scores.html + patch-scores.js (Filtrage File d'Attente Écran Géant v1.197)
         GUIDE: "1.033"   // guide.html + patch-guide.js (Documentation Quotas & File d'Attente v1.033)
     }
