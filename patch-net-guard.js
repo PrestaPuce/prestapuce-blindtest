@@ -1,7 +1,7 @@
 /* ============================================================================
- * BOUCLIER RÉSEAU ANTI-SATURATION + HÉRITAGE D'ÉTAT ÉQUIPE & VISUEL BLOCAGES
+ * BOUCLIER RÉSEAU ANTI-SATURATION + HÉRITAGE ÉQUIPE + VISUEL BLOCAGES & TRI PRO
  * Fichier : patch-net-guard.js
- * Versions : Client Joueurs v1.325 | Console MJ Pro v1.323 | Remote MJ v1.169
+ * Versions : Client Joueurs v1.325 | Console MJ Pro v1.324 | Remote MJ v1.169
  *
  * 1. FAILLE A (Joueurs v1.325) : Verrouillage local instantané au 1er clic sur
  *    le buzzer vert ("VÉRIFICATION..." maintenu sans retour parasite au vert ->
@@ -9,7 +9,7 @@
  * 2. FAILLE B (Joueurs + MJ + Remote) : Suppression totale des images Base64
  *    (avatar & blason ~50-75 Ko) dans buzzAttempts ET dans buzzers (~95 octets).
  *    MJ, Scores et Remote utilisent les avatars déjà présents en mémoire locale.
- * 3. FAILLE C (MJ v1.323 + Remote v1.169) : Jeton d'ouverture monotone (openSeq)
+ * 3. FAILLE C (MJ v1.324 + Remote v1.169) : Jeton d'ouverture monotone (openSeq)
  *    sur chaque ouverture/réouverture + Arbitre buzzAttempts triple barrière
  *    (rejet strict hors 'ready', purge des clics hors-ligne d'un ancien tour,
  *    et annulation immédiate de l'arbitrage 280 ms sur Reset / Fin de tour).
@@ -21,18 +21,24 @@
  *    et anti-rafale sur les logs joueurs pour diviser par 2 les paquets Wi-Fi.
  * 6. REMOTE QR ÉCRAN 2 (Remote v1.169) : Bouton compact en haut à gauche de la
  *    zone joueur pour agrandir ou réduire en 1 appui le QR Code géant Écran 2.
- * 7. HÉRITAGE D'ÉTAT ÉQUIPE & ANTI-TRICHE (Joueurs v1.325 / MJ v1.323 / Remote v1.169) :
+ * 7. HÉRITAGE D'ÉTAT ÉQUIPE & ANTI-TRICHE (Joueurs v1.325 / MJ v1.324 / Remote v1.169) :
  *    - Verrou d'équipe temps réel `blockedTeams/<NomÉquipe>` + verrou personnel
  *      par `uid` (`__uid__<uid>`) et par `pseudo` + exception `unblockedPlayerUids`.
  *    - Tout joueur rejoignant ou déplacé dans une équipe épouse immédiatement
  *      l'état exact de l'équipe (Bloqué, Vert, Attendez, Occupé/Bien joué, Attente).
  *    - Anti-blanchiment : un joueur personnellement grillé sur le tour garde son
  *      blocage s'il change d'équipe ou de pseudo ; migration auto si équipe renommée.
- * 8. VISUEL BLOCAGES TOUR SUR CONSOLE MJ (MJ v1.323 — Solo, Équipes, Mixte & Tuto) :
+ * 8. VISUEL BLOCAGES TOUR SUR CONSOLE MJ (MJ v1.324 — Solo, Équipes, Mixte & Tuto) :
  *    - Lobby Équipes : pastille ⛔ + badge "⛔ BLOQUÉE CE TOUR" ou "(⛔ X/Y bloqués)".
  *    - Lobby Joueurs & Accordéon Équipe : pastille ⛔ + badge "BLOQUÉ".
- *    - Bandeau supérieur : compteur dynamique "🎯 En lice ce tour : ..." adapté
- *      automatiquement aux modes 100% Solo, 100% Équipes et Mode Mixte.
+ *    - Bandeau supérieur : compteur dynamique "🎯 En lice ce tour : ...".
+ * 9. TRI INTELLIGENT CONSOLE MJ (MJ v1.324 — Équipes, Joueurs & Accordéon) :
+ *    - Tri par défaut : Dernier joueur / Dernière équipe ayant buzzé épinglé(e)
+ *      tout en haut, suivi(e) en dessous du classement décroissant par points !
+ *    - Persistance Firebase (`lastBuzzer`) conservée même après validation des
+ *      points, Erreur, Reset ou rechargement F5.
+ *    - Tri manuel conservé sur toutes les colonnes (ÉTAT, NOM/ÉQUIPE, MODE, 🟨,
+ *      SCORE, BONUS, CPT) avec cycle 3 clics (Tri logique -> Inverse -> Retour Auto).
  * ============================================================================ */
 (function() {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -51,6 +57,17 @@
 
     function isSafeFbKey(k) {
         return !!(k && typeof k === 'string' && !/[.#$\[\]\/]/.test(k));
+    }
+
+    function naturalCompare(a, b) {
+        var sA = String(a || '').trim();
+        var sB = String(b || '').trim();
+        try {
+            return sA.localeCompare(sB, 'fr', { numeric: true, sensitivity: 'base' });
+        } catch (e) {
+            var lA = sA.toLowerCase(), lB = sB.toLowerCase();
+            return lA < lB ? -1 : (lA > lB ? 1 : 0);
+        }
     }
 
     // ========================================================================
@@ -77,11 +94,9 @@
         var clientGameMode = "mixed";
         var lastSeenPlayerTeam = "";
 
-        // Anti-spam debugLog côté téléphone joueur (Faille E)
         var lastLogByKey = {};
         var MIN_PLAYER_LOG_GAP_MS = 4000;
 
-        // --- A. Bannière Toast Non-Bloquante pour notifications Capitaine (Faille D bis) ---
         var capToastTimer = null;
         function injectPlayerToastStyles() {
             if (document.getElementById('buz-netguard-toast-styles')) return;
@@ -162,18 +177,15 @@
             };
         }
 
-        // --- B. Calcul centralisé de l'état de blocage (Individuel + Héritage Équipe + Anti-blanchiment) ---
         function computeEffectiveClientBlocked() {
             var uid = (typeof myUserID !== 'undefined' && myUserID) ? String(myUserID) : "";
             var pPseudo = (typeof player !== 'undefined' && player && player.pseudo) ? String(player.pseudo) : "";
             var pTeam = (typeof player !== 'undefined' && player && player.team) ? String(player.team) : "Solo";
             var gMode = (typeof roomSettings !== 'undefined' && roomSettings && roomSettings.gameMode) ? roomSettings.gameMode : clientGameMode;
 
-            // 1. Blocage personnel (par UID anti-changement de pseudo/équipe, ou par pseudo)
             if (uid && clientBlockedPlayers['__uid__' + uid] === true) return true;
             if (pPseudo && clientBlockedPlayers[pPseudo] === true) return true;
 
-            // 2. Héritage automatique de l'état de l'équipe rejointe / assignée (sauf mode 100% Solo ou grâce individuelle MJ)
             if (gMode !== 'solo_only' && pTeam && pTeam !== 'Solo' && clientBlockedTeams[pTeam] === true) {
                 if (uid && clientUnblockedUids[uid] === true) {
                     return false;
@@ -197,7 +209,6 @@
             return effective;
         }
 
-        // --- C. Gestion du Jeton d'Ouverture openSeq & Verrou Anti-Mitraillette (Faille A) ---
         function clearSafetyUnlockTimer() {
             if (safetyUnlockTimer) {
                 clearTimeout(safetyUnlockTimer);
@@ -320,8 +331,6 @@
                     }
                     if (newT !== lastSeenPlayerTeam) {
                         lastSeenPlayerTeam = newT;
-                        // Dès que le joueur change d'équipe (par lui-même ou par le MJ), recalcule immédiatement
-                        // son héritage d'état (Bloqué, Vert, Attendez, Bien joué / Occupé) !
                         syncClientBlockFlagAndRefresh(true);
                     } else {
                         syncClientBlockFlagAndRefresh(false);
@@ -346,7 +355,6 @@
             }
         }
 
-        // Faille E : Coupe-circuit sur window.logEvent côté joueur
         if (typeof window.logEvent === 'function') {
             var origPlayerLogEvent = window.logEvent;
             window.logEvent = function(actionType) {
@@ -363,7 +371,6 @@
             };
         }
 
-        // Faille A + Héritage Équipe : force toujours le vrai calcul isBlocked avant l'affichage du buzzer
         if (typeof window.updateUI === 'function') {
             var origUpdateUI = window.updateUI;
             window.updateUI = function() {
@@ -403,8 +410,7 @@
             };
         }
 
-        // Anti-contournement par renommage d'équipe depuis le téléphone du Capitaine :
-        // migre aussi `blockedTeams/<AncienNom>` vers `blockedTeams/<NouveauNom>` et `buzzers/teamName` !
+        // Migration auto sur renommage d'équipe par le Capitaine (blockedTeams + buzzers + lastBuzzer)
         if (typeof window.renameTeamFromManage === 'function') {
             var origRenameTeamFromManage = window.renameTeamFromManage;
             window.renameTeamFromManage = function() {
@@ -432,7 +438,15 @@
                                 mig['buzzers/teamName'] = nextName;
                                 needMig = true;
                             }
-                            if (needMig) rRef.update(mig).catch(function() {});
+                            rRef.child('lastBuzzer/teamName').once('value').then(function(lbSnap) {
+                                if (lbSnap.val() === prevName) {
+                                    mig['lastBuzzer/teamName'] = nextName;
+                                    needMig = true;
+                                }
+                                if (needMig) rRef.update(mig).catch(function() {});
+                            }).catch(function() {
+                                if (needMig) rRef.update(mig).catch(function() {});
+                            });
                         }).catch(function() {});
                     }, 350);
                 }
@@ -440,7 +454,6 @@
             };
         }
 
-        // Failles A & B + Contrôle d'héritage équipe avant envoi du buzz
         var prevOnBuzzerClick = (typeof window.onBuzzerClick === 'function') ? window.onBuzzerClick : null;
         window.onBuzzerClick = function() {
             ensurePlayerNetWatchers(false);
@@ -502,7 +515,6 @@
                 }
             }
 
-            // Auto-réveil garanti si le serveur voyait ce joueur inactif alors qu'il buzze en direct
             try {
                 if (!document.hidden && document.visibilityState === 'visible' && !window.__buzIsWaitlistedMode) {
                     rRef.child('players/' + uid).update({
@@ -545,8 +557,6 @@
                 releaseLocalBuzzLock();
                 detachAllPlayerNetWatchers();
                 var res = origStartBuzzer.apply(this, arguments);
-                // Remplace le listener natif blockedPlayers d'index-game.js pour éviter qu'il n'écrase
-                // l'héritage `blockedTeams` avec un simple `blockedList[player.pseudo]` !
                 try {
                     if (typeof roomRef !== 'undefined' && roomRef) {
                         roomRef.child('blockedPlayers').off('value');
@@ -562,7 +572,7 @@
     }
 
     // ========================================================================
-    // VOLET 2 — CONSOLE MJ : ARBITRE + HÉRITAGE ÉQUIPE + VISUEL BLOCAGES (v1.323)
+    // VOLET 2 — CONSOLE MJ : ARBITRE + HÉRITAGE + VISUEL BLOCAGES + TRI (v1.324)
     // ========================================================================
     function initMjNetGuard() {
         var REAL_INACTIVE_TIMEOUT_MS = 28000;
@@ -587,6 +597,13 @@
         var liveUnblockedUids = {};
         var sandboxBlockedTeams = {};
         var sandboxUnblockedUids = {};
+
+        // Mémoire persistante du dernier joueur & de la dernière équipe ayant buzzé
+        var liveLastBuzzedUid = "";
+        var liveLastBuzzedPseudo = "";
+        var liveLastBuzzedTeam = "";
+        var sandboxLastBuzzedUid = "";
+        var sandboxLastBuzzedTeam = "";
 
         try {
             if (typeof db !== 'undefined' && db) {
@@ -643,6 +660,132 @@
             return s.gameMode || 'mixed';
         }
 
+        // --- Mémorisation & résolution du dernier joueur / dernière équipe ayant buzzé ---
+        function recordMjLastBuzzer(uid, pseudo, teamName, isSandbox) {
+            var pMap = (typeof allPlayersData !== 'undefined' && allPlayersData) ? allPlayersData : {};
+            var resolvedUid = uid || "";
+            if (!resolvedUid && pseudo) {
+                Object.keys(pMap).forEach(function(k) {
+                    if (!resolvedUid && pMap[k] && pMap[k].name === pseudo) resolvedUid = k;
+                });
+            }
+            var pObj = (resolvedUid && pMap[resolvedUid]) ? pMap[resolvedUid] : null;
+            var resolvedTeam = (pObj && pObj.teamName) ? pObj.teamName : (teamName || "");
+
+            if (isSandbox) {
+                if (resolvedUid) sandboxLastBuzzedUid = resolvedUid;
+                if (resolvedTeam && resolvedTeam !== 'Solo') sandboxLastBuzzedTeam = resolvedTeam;
+            } else {
+                if (resolvedUid) liveLastBuzzedUid = resolvedUid;
+                if (pseudo) liveLastBuzzedPseudo = pseudo;
+                if (resolvedTeam && resolvedTeam !== 'Solo') liveLastBuzzedTeam = resolvedTeam;
+            }
+        }
+
+        function getEffectiveLastBuzzedUid() {
+            var pMap = (typeof allPlayersData !== 'undefined' && allPlayersData) ? allPlayersData : {};
+            var curGs = (typeof currentGameState !== 'undefined') ? currentGameState : liveStatus;
+            if (curGs === 'taken' && typeof currentBuzzerId !== 'undefined' && currentBuzzerId && pMap[currentBuzzerId]) {
+                return String(currentBuzzerId);
+            }
+            if (window.isSandboxMode) {
+                return (sandboxLastBuzzedUid && pMap[sandboxLastBuzzedUid]) ? sandboxLastBuzzedUid : "";
+            }
+            if (liveLastBuzzedUid && pMap[liveLastBuzzedUid]) {
+                return liveLastBuzzedUid;
+            }
+            if (liveLastBuzzedPseudo) {
+                var found = "";
+                Object.keys(pMap).forEach(function(k) {
+                    if (!found && pMap[k] && pMap[k].name === liveLastBuzzedPseudo) found = k;
+                });
+                if (found) {
+                    liveLastBuzzedUid = found;
+                    return found;
+                }
+            }
+            return "";
+        }
+
+        function getEffectiveLastBuzzedTeam() {
+            var gMode = getActiveGameMode();
+            if (gMode === 'solo_only') return "";
+            var pMap = (typeof allPlayersData !== 'undefined' && allPlayersData) ? allPlayersData : {};
+            var tMap = (typeof globalTeams !== 'undefined' && globalTeams) ? globalTeams : {};
+            var curGs = (typeof currentGameState !== 'undefined') ? currentGameState : liveStatus;
+
+            if (curGs === 'taken' && typeof currentBuzzerId !== 'undefined' && currentBuzzerId && pMap[currentBuzzerId]) {
+                var curT = pMap[currentBuzzerId].teamName;
+                if (curT && curT !== 'Solo' && tMap[curT]) return curT;
+            }
+            if (window.isSandboxMode) {
+                if (sandboxLastBuzzedTeam && tMap[sandboxLastBuzzedTeam]) return sandboxLastBuzzedTeam;
+                if (sandboxLastBuzzedUid && pMap[sandboxLastBuzzedUid]) {
+                    var sbT = pMap[sandboxLastBuzzedUid].teamName;
+                    if (sbT && sbT !== 'Solo' && tMap[sbT]) return sbT;
+                }
+                return "";
+            }
+            if (liveLastBuzzedTeam && tMap[liveLastBuzzedTeam]) {
+                return liveLastBuzzedTeam;
+            }
+            var effUid = getEffectiveLastBuzzedUid();
+            if (effUid && pMap[effUid] && pMap[effUid].teamName && pMap[effUid].teamName !== 'Solo' && tMap[pMap[effUid].teamName]) {
+                return pMap[effUid].teamName;
+            }
+            return "";
+        }
+
+        // --- Moteur de Tri 3 États sur les Colonnes (Tri logique -> Inverse -> Retour Auto) ---
+        function isDescFirstColumn(col) {
+            return (col === 'pts' || col === 'score' || col === 'bonus' || col === 'warn' || col === 'captain');
+        }
+
+        function getMjSortState(type) {
+            try {
+                if (type === 'player' && typeof playerSort !== 'undefined') return playerSort;
+                if (type === 'team' && typeof teamSort !== 'undefined') return teamSort;
+                if (type === 'member' && typeof memberSort !== 'undefined') return memberSort;
+            } catch (e) {}
+            return { col: 'default', asc: true };
+        }
+
+        function resetAllMjSortsToDefault() {
+            try { if (typeof playerSort !== 'undefined') { playerSort.col = 'default'; playerSort.asc = true; } } catch (e) {}
+            try { if (typeof teamSort !== 'undefined') { teamSort.col = 'default'; teamSort.asc = true; } } catch (e) {}
+            try { if (typeof memberSort !== 'undefined') { memberSort.col = 'default'; memberSort.asc = true; } } catch (e) {}
+        }
+
+        window.setSort = function(type, col) {
+            var sortObj = getMjSortState(type);
+            var firstAsc = !isDescFirstColumn(col);
+
+            if (sortObj.col !== col) {
+                sortObj.col = col;
+                sortObj.asc = firstAsc;
+            } else if (sortObj.asc === firstAsc) {
+                sortObj.asc = !firstAsc;
+            } else {
+                // 3e clic sur la même colonne : retour au tri automatique Régie (Dernier buzz en haut + Classement points)
+                sortObj.col = 'default';
+                sortObj.asc = true;
+            }
+
+            if (type === 'player' && typeof window.renderLobby === 'function') {
+                window.renderLobby();
+            } else if (type === 'team' && typeof window.renderTeamLobby === 'function') {
+                window.renderTeamLobby();
+            } else if (typeof window.renderTeamMembers === 'function' && typeof currentOpenTeam !== 'undefined' && currentOpenTeam) {
+                window.renderTeamMembers(currentOpenTeam);
+            }
+        };
+
+        window.getSortArrow = function(type, col) {
+            var sortObj = getMjSortState(type);
+            if (sortObj.col !== col) return "↕️";
+            return sortObj.asc ? "🔼" : "🔽";
+        };
+
         // Détermine avec certitude si un joueur est bloqué sur le tour en cours (Solo, Équipe ou Mixte)
         function isPlayerBlockedOnThisTurn(uid, pObj) {
             if (!pObj && typeof allPlayersData !== 'undefined' && allPlayersData && uid) {
@@ -665,7 +808,6 @@
             return false;
         }
 
-        // Calcule l'état exact de blocage d'une équipe sur le tour en cours
         function getTeamTurnBlockSummary(teamName) {
             var pMap = (typeof allPlayersData !== 'undefined' && allPlayersData) ? allPlayersData : {};
             var blkT = getActiveBlockedTeamsMap();
@@ -701,7 +843,7 @@
             };
         }
 
-        // --- VISUEL CONSOLE MJ : Styles, Lobbies Équipes/Joueurs/Accordéon & Compteur "En lice ce tour" ---
+        // --- VISUEL CONSOLE MJ : Styles Blocages + Badge "⚡ Dernier Buzz" ---
         function injectMjTurnBlockStyles() {
             if (document.getElementById('mj-turn-block-styles')) return;
             var st = document.createElement('style');
@@ -727,6 +869,27 @@
                 '}',
                 'body.day-mode .mj-turn-partial-pill {',
                 '  background: #ffedd5; color: #c2410c; border-color: #f97316;',
+                '}',
+                '.mj-last-buzz-pill {',
+                '  display: inline-flex; align-items: center; gap: 2px;',
+                '  background: rgba(250, 204, 21, 0.20); color: #fde047;',
+                '  border: 1px solid rgba(250, 204, 21, 0.65); border-radius: 6px;',
+                '  font-size: 0.64rem; font-weight: 900; padding: 1px 5px;',
+                '  margin-left: 5px; letter-spacing: 0.2px; text-transform: uppercase;',
+                '  flex-shrink: 0; white-space: nowrap;',
+                '}',
+                'body.day-mode .mj-last-buzz-pill {',
+                '  background: #fef9c3; color: #854d0e; border-color: #eab308;',
+                '}',
+                '.score-row.mj-row-last-buzz:not(.mj-row-turn-blocked):not(.buzzer-active-row) {',
+                '  border-left: 3px solid #facc15 !important;',
+                '  background: rgba(250, 204, 21, 0.08) !important;',
+                '}',
+                'body.day-mode .score-row.mj-row-last-buzz:not(.mj-row-turn-blocked):not(.buzzer-active-row) {',
+                '  background: rgba(254, 249, 195, 0.72) !important;',
+                '}',
+                '.hub-line.mj-team-last-buzz:not(.mj-team-turn-blocked) {',
+                '  border-left: 3px solid #facc15 !important;',
                 '}',
                 '.score-row.mj-row-turn-blocked {',
                 '  background: rgba(239, 68, 68, 0.11) !important;',
@@ -839,7 +1002,6 @@
                 }
                 zeroLeft = (totalActiveTeams > 0 && freeTeams === 0);
             } else {
-                // Mode Mixte : affiche dynamiquement les équipes présentes ET/OU les joueurs Solo présents !
                 if (totalActiveTeams > 0) {
                     if (tLock === 'individual' && totalActiveSolos === 0 && blockedActiveTeamPlayers > 0) {
                         labelParts.push(freeTeams + '/' + totalActiveTeams + ' éq. (' + freeActiveTeamPlayers + '/' + totalActiveTeamPlayers + ' j.)');
@@ -868,86 +1030,349 @@
             }
         }
 
-        function decorateLobbyPlayersBlockedDOM() {
-            injectMjTurnBlockStyles();
-            var sl = document.getElementById('score-list');
-            if (!sl) return;
-
+        // --- TRI & DÉCORATION DOM DU LOBBY JOUEURS (#score-list, #inactive-list, #banned-list) ---
+        function comparePlayerUidsForMjSort(uidA, uidB, sortObj, effLastUid, curBz, curGs) {
             var pMap = (typeof allPlayersData !== 'undefined' && allPlayersData) ? allPlayersData : {};
-            var curBz = (typeof currentBuzzerId !== 'undefined') ? currentBuzzerId : null;
-            var curGs = (typeof currentGameState !== 'undefined') ? currentGameState : liveStatus;
+            var a = pMap[uidA] || {};
+            var b = pMap[uidB] || {};
 
-            var rows = sl.querySelectorAll('.score-row.grid-player');
+            // 1. Urgence reconnexion toujours prioritaire en tête
+            var recA = !!(a.recoveryRequest && a.recoveryRequest !== 'validated');
+            var recB = !!(b.recoveryRequest && b.recoveryRequest !== 'validated');
+            if (recA !== recB) return recA ? -1 : 1;
+
+            var ptsA = Number(a.pts) || 0;
+            var ptsB = Number(b.pts) || 0;
+
+            // 2. MODE PAR DÉFAUT : Dernier joueur qui a buzzé tout en haut + Classement par points décroissant en dessous !
+            if (!sortObj || sortObj.col === 'default') {
+                if (effLastUid) {
+                    if (uidA === effLastUid && uidB !== effLastUid) return -1;
+                    if (uidB === effLastUid && uidA !== effLastUid) return 1;
+                }
+                if (ptsB !== ptsA) return ptsB - ptsA;
+                return naturalCompare(a.name || "Inconnu", b.name || "Inconnu");
+            }
+
+            // 3. MODE MANUEL SUR COLONNE CLIQUÉE (ÉTAT, NOM, MODE, 🟨, SCORE)
+            var dir = sortObj.asc ? 1 : -1;
+            var diff = 0;
+
+            if (sortObj.col === 'pts') {
+                diff = (ptsA - ptsB) * dir;
+                if (diff !== 0) return diff;
+                return naturalCompare(a.name || "", b.name || "");
+            }
+            if (sortObj.col === 'name') {
+                diff = naturalCompare(a.name || "", b.name || "") * dir;
+                if (diff !== 0) return diff;
+                return ptsB - ptsA;
+            }
+            if (sortObj.col === 'team') {
+                diff = naturalCompare(a.teamName || "Solo", b.teamName || "Solo") * dir;
+                if (diff !== 0) return diff;
+                if (ptsB !== ptsA) return ptsB - ptsA;
+                return naturalCompare(a.name || "", b.name || "");
+            }
+            if (sortObj.col === 'warn') {
+                var wA = a.hasBeenWarned ? 1 : 0;
+                var wB = b.hasBeenWarned ? 1 : 0;
+                diff = (wA - wB) * dir;
+                if (diff !== 0) return diff;
+                if (ptsB !== ptsA) return ptsB - ptsA;
+                return naturalCompare(a.name || "", b.name || "");
+            }
+            if (sortObj.col === 'status') {
+                var getPlayerStateRank = function(u, p) {
+                    if (p.banned) return 4;
+                    if (p.waitlisted) return 2;
+                    if (p.active === false) return 3;
+                    if (u === curBz && curGs === 'taken') return -1;
+                    if (isPlayerBlockedOnThisTurn(u, p)) return 1;
+                    return 0;
+                };
+                diff = (getPlayerStateRank(uidA, a) - getPlayerStateRank(uidB, b)) * dir;
+                if (diff !== 0) return diff;
+                if (ptsB !== ptsA) return ptsB - ptsA;
+                return naturalCompare(a.name || "", b.name || "");
+            }
+
+            return naturalCompare(a.name || "", b.name || "");
+        }
+
+        function sortPlayerContainerDOM(containerEl, sortObj, effLastUid, curBz, curGs) {
+            if (!containerEl) return;
+            var rows = containerEl.querySelectorAll('.score-row.grid-player');
+            if (!rows || rows.length <= 1) return;
+
+            var items = [];
             Array.prototype.forEach.call(rows, function(row) {
                 var menuBtn = row.querySelector('button[onclick*="openPlayerMenu"]');
-                if (!menuBtn) return;
-                var m = (menuBtn.getAttribute('onclick') || '').match(/openPlayerMenu\([^,]+,\s*'([^']+)'\)/);
-                if (!m || !m[1]) return;
-                var uid = m[1];
-                var p = pMap[uid];
-                if (!p || p.banned || p.active === false || p.waitlisted) return;
+                var m = menuBtn ? (menuBtn.getAttribute('onclick') || '').match(/openPlayerMenu\([^,]+,\s*'([^']+)'\)/) : null;
+                var uid = (m && m[1]) ? m[1] : "";
+                items.push({ uid: uid, row: row });
+            });
 
-                var isBlk = isPlayerBlockedOnThisTurn(uid, p);
-                var isTakingHand = (uid === curBz && curGs === 'taken');
-                var cells = row.children;
+            items.sort(function(x, y) {
+                if (!x.uid || !y.uid) return 0;
+                return comparePlayerUidsForMjSort(x.uid, y.uid, sortObj, effLastUid, curBz, curGs);
+            });
 
-                var oldPill = row.querySelector('.mj-turn-blocked-pill');
-                if (oldPill) oldPill.remove();
-
-                if (isBlk && !isTakingHand) {
-                    row.classList.add('mj-row-turn-blocked');
-                    if (cells && cells[0]) {
-                        cells[0].innerHTML = '<span title="Bloqué pour la suite de ce tour">⛔</span>';
-                    }
-                    if (cells && cells[1]) {
-                        var pill = document.createElement('span');
-                        pill.className = 'mj-turn-blocked-pill';
-                        pill.innerText = 'BLOQUÉ';
-                        pill.title = 'Ce joueur ne peut plus buzzer jusqu\'au prochain tour';
-                        var rec = cells[1].querySelector('.recovery-actions');
-                        if (rec) cells[1].insertBefore(pill, rec);
-                        else cells[1].appendChild(pill);
-                    }
-                } else {
-                    row.classList.remove('mj-row-turn-blocked');
-                }
+            items.forEach(function(it) {
+                containerEl.appendChild(it.row);
             });
         }
 
-        function decorateTeamLobbyBlockedDOM() {
+        function decorateAndSortLobbyPlayersDOM() {
+            injectMjTurnBlockStyles();
+            var sl = document.getElementById('score-list');
+            var il = document.getElementById('inactive-list');
+            var bl = document.getElementById('banned-list');
+            var pMap = (typeof allPlayersData !== 'undefined' && allPlayersData) ? allPlayersData : {};
+            var curBz = (typeof currentBuzzerId !== 'undefined') ? currentBuzzerId : null;
+            var curGs = (typeof currentGameState !== 'undefined') ? currentGameState : liveStatus;
+            var effLastUid = getEffectiveLastBuzzedUid();
+            var pSort = getMjSortState('player');
+
+            if (sl) {
+                var hdrCols = sl.querySelectorAll('.sort-header.grid-player .sort-col');
+                Array.prototype.forEach.call(hdrCols, function(colEl) {
+                    var baseTitle = (colEl.getAttribute('title') || '').split(' — ')[0];
+                    colEl.setAttribute('title', baseTitle + ' — 1er clic: trier • 2e clic: inverser • 3e clic: tri auto (Dernier buzz + Points)');
+                });
+
+                var rows = sl.querySelectorAll('.score-row.grid-player');
+                Array.prototype.forEach.call(rows, function(row) {
+                    var menuBtn = row.querySelector('button[onclick*="openPlayerMenu"]');
+                    if (!menuBtn) return;
+                    var m = (menuBtn.getAttribute('onclick') || '').match(/openPlayerMenu\([^,]+,\s*'([^']+)'\)/);
+                    if (!m || !m[1]) return;
+                    var uid = m[1];
+                    var p = pMap[uid];
+                    if (!p || p.banned || p.active === false || p.waitlisted) return;
+
+                    var isBlk = isPlayerBlockedOnThisTurn(uid, p);
+                    var isTakingHand = (uid === curBz && curGs === 'taken');
+                    var isPinnedLastBuzz = (pSort.col === 'default' && effLastUid && uid === effLastUid);
+                    var cells = row.children;
+
+                    var oldPill = row.querySelector('.mj-turn-blocked-pill');
+                    if (oldPill) oldPill.remove();
+                    var oldLast = row.querySelector('.mj-last-buzz-pill');
+                    if (oldLast) oldLast.remove();
+
+                    if (isPinnedLastBuzz && !isTakingHand) {
+                        row.classList.add('mj-row-last-buzz');
+                        if (cells && cells[1]) {
+                            var lbPill = document.createElement('span');
+                            lbPill.className = 'mj-last-buzz-pill';
+                            lbPill.innerText = '⚡';
+                            lbPill.title = 'Dernier joueur à avoir buzzé (épinglé en tête)';
+                            var rec0 = cells[1].querySelector('.recovery-actions');
+                            if (rec0) cells[1].insertBefore(lbPill, rec0);
+                            else cells[1].appendChild(lbPill);
+                        }
+                    } else {
+                        row.classList.remove('mj-row-last-buzz');
+                    }
+
+                    if (isBlk && !isTakingHand) {
+                        row.classList.add('mj-row-turn-blocked');
+                        if (cells && cells[0]) {
+                            cells[0].innerHTML = '<span title="Bloqué pour la suite de ce tour">⛔</span>';
+                        }
+                        if (cells && cells[1]) {
+                            var pill = document.createElement('span');
+                            pill.className = 'mj-turn-blocked-pill';
+                            pill.innerText = 'BLOQUÉ';
+                            pill.title = 'Ce joueur ne peut plus buzzer jusqu\'au prochain tour';
+                            var rec = cells[1].querySelector('.recovery-actions');
+                            if (rec) cells[1].insertBefore(pill, rec);
+                            else cells[1].appendChild(pill);
+                        }
+                    } else {
+                        row.classList.remove('mj-row-turn-blocked');
+                    }
+                });
+
+                sortPlayerContainerDOM(sl, pSort, effLastUid, curBz, curGs);
+            }
+
+            sortPlayerContainerDOM(il, pSort, "", curBz, curGs);
+            sortPlayerContainerDOM(bl, pSort, "", curBz, curGs);
+        }
+
+        // --- TRI & DÉCORATION DOM DU LOBBY DES ÉQUIPES (#mj-team-lobby-list) ---
+        function computeTeamSortRecord(tKey, rowEl, detailsEl, curBz, curGs) {
+            var tMap = (typeof globalTeams !== 'undefined' && globalTeams) ? globalTeams : {};
+            var pMap = (typeof allPlayersData !== 'undefined' && allPlayersData) ? allPlayersData : {};
+            var tObj = tMap[tKey] || {};
+
+            var totalScore = Number(tObj.bonus) || 0;
+            var aC = 0, wC = 0, iC = 0, bC = 0;
+            var hasEmergency = false;
+            var hasLiveBuzzer = false;
+
+            Object.keys(pMap).forEach(function(uid) {
+                var p = pMap[uid];
+                if (!p || p.teamName !== tKey) return;
+                totalScore += (Number(p.pts) || 0);
+                if (p.recoveryRequest && p.recoveryRequest !== 'validated') hasEmergency = true;
+                if (p.banned) bC++;
+                else if (p.waitlisted) wC++;
+                else if (p.active === false) iC++;
+                else {
+                    aC++;
+                    if (uid === curBz && curGs === 'taken') hasLiveBuzzer = true;
+                }
+            });
+
+            var isWaitTeam = (tObj.waitlisted === true || (aC === 0 && wC > 0 && !tObj.banned));
+            var isSleeping = (!isWaitTeam && tObj.autoSleeping === true && aC === 0 && !tObj.banned);
+            var tier = 0;
+            if (tObj.banned === true) tier = 3;
+            else if (tObj.active === false || isSleeping) tier = 2;
+            else if (isWaitTeam) tier = 1;
+            else tier = 0;
+
+            var sum = getTeamTurnBlockSummary(tKey);
+            var statusRank = 0;
+            if (tObj.banned === true) statusRank = 5;
+            else if (tObj.active === false || isSleeping) statusRank = 4;
+            else if (isWaitTeam) statusRank = 3;
+            else if ((aC + iC + bC + wC) === 0) statusRank = 2;
+            else if (hasLiveBuzzer) statusRank = -1;
+            else if (sum.isFullyBlocked) statusRank = 1;
+            else if (sum.isPartiallyBlocked) statusRank = 0.5;
+            else statusRank = 0;
+
+            return {
+                key: tKey,
+                row: rowEl,
+                details: detailsEl,
+                totalScore: totalScore,
+                bonus: Number(tObj.bonus) || 0,
+                hasEmergency: hasEmergency,
+                hasLiveBuzzer: hasLiveBuzzer,
+                tier: tier,
+                statusRank: statusRank,
+                blockSummary: sum,
+                tObj: tObj
+            };
+        }
+
+        function compareTeamsForMjSort(A, B, sortObj, effLastTeam) {
+            if (A.hasEmergency !== B.hasEmergency) return A.hasEmergency ? -1 : 1;
+
+            // MODE PAR DÉFAUT : Dernière équipe qui a buzzé tout en haut + Classement par points décroissant en dessous !
+            if (!sortObj || sortObj.col === 'default') {
+                if (A.tier !== B.tier) return A.tier - B.tier;
+                if (A.tier === 0 && effLastTeam) {
+                    if (A.key === effLastTeam && B.key !== effLastTeam) return -1;
+                    if (B.key === effLastTeam && A.key !== effLastTeam) return 1;
+                }
+                if (B.totalScore !== A.totalScore) return B.totalScore - A.totalScore;
+                return naturalCompare(A.key, B.key);
+            }
+
+            // MODE MANUEL SUR COLONNE CLIQUÉE (ÉTAT, ÉQUIPE, SCORE, BONUS)
+            var dir = sortObj.asc ? 1 : -1;
+            var diff = 0;
+
+            if (sortObj.col === 'score') {
+                diff = (A.totalScore - B.totalScore) * dir;
+                if (diff !== 0) return diff;
+                return naturalCompare(A.key, B.key);
+            }
+            if (sortObj.col === 'bonus') {
+                diff = (A.bonus - B.bonus) * dir;
+                if (diff !== 0) return diff;
+                if (B.totalScore !== A.totalScore) return B.totalScore - A.totalScore;
+                return naturalCompare(A.key, B.key);
+            }
+            if (sortObj.col === 'name') {
+                diff = naturalCompare(A.key, B.key) * dir;
+                if (diff !== 0) return diff;
+                return B.totalScore - A.totalScore;
+            }
+            if (sortObj.col === 'status') {
+                diff = (A.statusRank - B.statusRank) * dir;
+                if (diff !== 0) return diff;
+                if (B.totalScore !== A.totalScore) return B.totalScore - A.totalScore;
+                return naturalCompare(A.key, B.key);
+            }
+
+            return naturalCompare(A.key, B.key);
+        }
+
+        function decorateAndSortTeamLobbyDOM() {
             injectMjTurnBlockStyles();
             var cont = document.getElementById('mj-team-lobby-list');
             if (!cont) return;
 
+            var hdrCols = cont.querySelectorAll('.sort-header.grid-team .sort-col');
+            Array.prototype.forEach.call(hdrCols, function(colEl) {
+                var baseTitle = (colEl.getAttribute('title') || '').split(' — ')[0];
+                colEl.setAttribute('title', baseTitle + ' — 1er clic: trier • 2e clic: inverser • 3e clic: tri auto (Dernier buzz + Points)');
+            });
+
             var gMode = getActiveGameMode();
-            if (gMode === 'solo_only') return;
+            var curBz = (typeof currentBuzzerId !== 'undefined') ? currentBuzzerId : null;
+            var curGs = (typeof currentGameState !== 'undefined') ? currentGameState : liveStatus;
+            var effLastTeam = getEffectiveLastBuzzedTeam();
+            var tSort = getMjSortState('team');
 
             var rows = cont.querySelectorAll('.hub-line.grid-team');
+            var records = [];
+
             Array.prototype.forEach.call(rows, function(row) {
                 var arrow = row.querySelector('.hub-arrow[id^="team-arrow-"]');
                 if (!arrow) return;
-                var tKey = arrow.id.replace('team-arrow-', '');
-                var tObj = (typeof globalTeams !== 'undefined' && globalTeams) ? globalTeams[tKey] : null;
-                if (!tObj || tObj.banned || tObj.active === false || tObj.waitlisted === true) return;
+                var tKey = arrow.id.slice('team-arrow-'.length);
+                var nextSib = row.nextElementSibling;
+                var detailsEl = (nextSib && nextSib.classList && nextSib.classList.contains('hub-details')) ? nextSib : null;
 
-                var sum = getTeamTurnBlockSummary(tKey);
+                var rec = computeTeamSortRecord(tKey, row, detailsEl, curBz, curGs);
+                records.push(rec);
+
+                var tObj = rec.tObj;
+                if (!tObj || tObj.banned || tObj.active === false || rec.tier !== 0 || gMode === 'solo_only') {
+                    row.classList.remove('mj-team-last-buzz');
+                    var oldL = row.querySelector('.mj-last-buzz-pill');
+                    if (oldL) oldL.remove();
+                    return;
+                }
+
+                var sum = rec.blockSummary;
                 var cells = row.children;
 
                 var oldBlk = row.querySelector('.mj-turn-blocked-pill');
                 if (oldBlk) oldBlk.remove();
                 var oldPart = row.querySelector('.mj-turn-partial-pill');
                 if (oldPart) oldPart.remove();
-                row.classList.remove('mj-team-turn-blocked', 'mj-team-turn-partial');
+                var oldLast = row.querySelector('.mj-last-buzz-pill');
+                if (oldLast) oldLast.remove();
+                row.classList.remove('mj-team-turn-blocked', 'mj-team-turn-partial', 'mj-team-last-buzz');
 
-                var hasBz = false;
-                if (typeof currentBuzzerId !== 'undefined' && currentBuzzerId && typeof allPlayersData !== 'undefined' && allPlayersData[currentBuzzerId]) {
-                    var curGs = (typeof currentGameState !== 'undefined') ? currentGameState : liveStatus;
-                    if (curGs === 'taken' && allPlayersData[currentBuzzerId].teamName === tKey) {
-                        hasBz = true;
+                // Surbrillance verte en direct si l'équipe a actuellement la main (même si gameState est arrivé 5 ms avant buzzers)
+                if (rec.hasLiveBuzzer && !rec.hasEmergency) {
+                    row.style.border = '2px solid #2ecc71';
+                    row.style.background = 'rgba(46,204,113,0.1)';
+                }
+
+                var isPinnedLastTeam = (tSort.col === 'default' && effLastTeam && tKey === effLastTeam);
+                if (isPinnedLastTeam && !rec.hasLiveBuzzer) {
+                    row.classList.add('mj-team-last-buzz');
+                    if (cells && cells[2]) {
+                        var lbTeamPill = document.createElement('span');
+                        lbTeamPill.className = 'mj-last-buzz-pill';
+                        lbTeamPill.innerText = (sum.isFullyBlocked || sum.isPartiallyBlocked) ? '⚡' : '⚡ DERNIER BUZZ';
+                        lbTeamPill.title = 'Dernière équipe à avoir buzzé (épinglée en tête)';
+                        cells[2].appendChild(lbTeamPill);
                     }
                 }
 
-                if (sum.isFullyBlocked && !hasBz) {
+                if (sum.isFullyBlocked && !rec.hasLiveBuzzer) {
                     row.classList.add('mj-team-turn-blocked');
                     if (cells && cells[1]) {
                         cells[1].innerHTML = '<span title="Équipe bloquée sur ce tour">⛔</span>';
@@ -969,19 +1394,41 @@
                     }
                 }
             });
+
+            if (records.length > 1) {
+                records.sort(function(A, B) {
+                    return compareTeamsForMjSort(A, B, tSort, effLastTeam);
+                });
+                records.forEach(function(rec) {
+                    cont.appendChild(rec.row);
+                    if (rec.details) cont.appendChild(rec.details);
+                });
+            }
         }
 
-        function decorateAccordionMembersBlockedDOM(teamName) {
+        // --- TRI & DÉCORATION DOM DE L'ACCORDÉON D'UNE ÉQUIPE (renderTeamMembers) ---
+        function decorateAndSortAccordionMembersDOM(teamName) {
             injectMjTurnBlockStyles();
             if (!teamName) return;
             var list = document.getElementById('list-member-' + teamName);
             if (!list) return;
+            var innerWrap = list.firstElementChild || list;
+
+            var hdrCols = innerWrap.querySelectorAll('.sort-header.grid-member .sort-col');
+            Array.prototype.forEach.call(hdrCols, function(colEl) {
+                var baseTitle = (colEl.getAttribute('title') || '').split(' — ')[0];
+                colEl.setAttribute('title', baseTitle + ' — 1er clic: trier • 2e clic: inverser • 3e clic: tri auto');
+            });
 
             var pMap = (typeof allPlayersData !== 'undefined' && allPlayersData) ? allPlayersData : {};
             var curBz = (typeof currentBuzzerId !== 'undefined') ? currentBuzzerId : null;
             var curGs = (typeof currentGameState !== 'undefined') ? currentGameState : liveStatus;
+            var effLastUid = getEffectiveLastBuzzedUid();
+            var mSort = getMjSortState('member');
 
-            var rows = list.querySelectorAll('.score-row.grid-member');
+            var rows = innerWrap.querySelectorAll('.score-row.grid-member');
+            var items = [];
+
             Array.prototype.forEach.call(rows, function(row) {
                 var menuBtn = row.querySelector('button[onclick*="openMemberMenu"]');
                 if (!menuBtn) return;
@@ -989,14 +1436,31 @@
                 if (!m || !m[1]) return;
                 var uid = m[1];
                 var p = pMap[uid];
-                if (!p || p.banned || p.active === false || p.waitlisted) return;
+                if (!p) return;
+
+                items.push({ uid: uid, p: p, row: row });
+
+                if (p.banned || p.active === false || p.waitlisted) return;
 
                 var isBlk = isPlayerBlockedOnThisTurn(uid, p);
                 var isTakingHand = (uid === curBz && curGs === 'taken');
+                var isPinnedLast = (mSort.col === 'default' && effLastUid && uid === effLastUid);
                 var cells = row.children;
 
                 var oldPill = row.querySelector('.mj-turn-blocked-pill');
                 if (oldPill) oldPill.remove();
+                var oldLast = row.querySelector('.mj-last-buzz-pill');
+                if (oldLast) oldLast.remove();
+
+                if (isPinnedLast && !isTakingHand && cells && cells[2]) {
+                    var lbM = document.createElement('span');
+                    lbM.className = 'mj-last-buzz-pill';
+                    lbM.innerText = '⚡';
+                    lbM.title = 'Dernier joueur à avoir buzzé';
+                    var rec0 = cells[2].querySelector('.recovery-actions');
+                    if (rec0) cells[2].insertBefore(lbM, rec0);
+                    else cells[2].appendChild(lbM);
+                }
 
                 if (isBlk && !isTakingHand) {
                     row.classList.add('mj-row-turn-blocked');
@@ -1015,6 +1479,62 @@
                     row.classList.remove('mj-row-turn-blocked');
                 }
             });
+
+            if (items.length > 1) {
+                items.sort(function(x, y) {
+                    var a = x.p, b = y.p;
+                    var recA = !!(a.recoveryRequest && a.recoveryRequest !== 'validated');
+                    var recB = !!(b.recoveryRequest && b.recoveryRequest !== 'validated');
+                    if (recA !== recB) return recA ? -1 : 1;
+
+                    var ptsA = Number(a.pts) || 0;
+                    var ptsB = Number(b.pts) || 0;
+
+                    if (mSort.col === 'default') {
+                        var inactA = (a.active === false) ? 1 : 0;
+                        var inactB = (b.active === false) ? 1 : 0;
+                        if (inactA !== inactB) return inactA - inactB;
+                        if (inactA === 0 && effLastUid) {
+                            if (x.uid === effLastUid && y.uid !== effLastUid) return -1;
+                            if (y.uid === effLastUid && x.uid !== effLastUid) return 1;
+                        }
+                        if (ptsB !== ptsA) return ptsB - ptsA;
+                        if (!!a.isCaptain !== !!b.isCaptain) return a.isCaptain ? -1 : 1;
+                        return naturalCompare(a.name || "", b.name || "");
+                    }
+
+                    var dir = mSort.asc ? 1 : -1;
+                    var diff = 0;
+                    if (mSort.col === 'pts') {
+                        diff = (ptsA - ptsB) * dir;
+                        if (diff !== 0) return diff;
+                        return naturalCompare(a.name || "", b.name || "");
+                    }
+                    if (mSort.col === 'name') {
+                        diff = naturalCompare(a.name || "", b.name || "") * dir;
+                        if (diff !== 0) return diff;
+                        return ptsB - ptsA;
+                    }
+                    if (mSort.col === 'captain') {
+                        diff = ((a.isCaptain ? 1 : 0) - (b.isCaptain ? 1 : 0)) * dir;
+                        if (diff !== 0) return diff;
+                        if (ptsB !== ptsA) return ptsB - ptsA;
+                        return naturalCompare(a.name || "", b.name || "");
+                    }
+                    if (mSort.col === 'status') {
+                        var rA = (a.active === false) ? 2 : ((x.uid === curBz && curGs === 'taken') ? -1 : (isPlayerBlockedOnThisTurn(x.uid, a) ? 1 : 0));
+                        var rB = (b.active === false) ? 2 : ((y.uid === curBz && curGs === 'taken') ? -1 : (isPlayerBlockedOnThisTurn(y.uid, b) ? 1 : 0));
+                        diff = (rA - rB) * dir;
+                        if (diff !== 0) return diff;
+                        return ptsB - ptsA;
+                    }
+                    return naturalCompare(a.name || "", b.name || "");
+                });
+
+                items.forEach(function(it) {
+                    innerWrap.appendChild(it.row);
+                });
+            }
         }
 
         // Surcharge non-destructive des 3 rendus Lobbies + Téléphones virtuels Bac à Sable
@@ -1022,7 +1542,7 @@
             var origMjRenderLobby = window.renderLobby;
             window.renderLobby = function() {
                 var res = origMjRenderLobby.apply(this, arguments);
-                decorateLobbyPlayersBlockedDOM();
+                decorateAndSortLobbyPlayersDOM();
                 refreshTurnRemainingBadge();
                 return res;
             };
@@ -1032,9 +1552,9 @@
             var origMjRenderTeamLobby = window.renderTeamLobby;
             window.renderTeamLobby = function() {
                 var res = origMjRenderTeamLobby.apply(this, arguments);
-                decorateTeamLobbyBlockedDOM();
+                decorateAndSortTeamLobbyDOM();
                 if (typeof currentOpenTeam !== 'undefined' && currentOpenTeam) {
-                    decorateAccordionMembersBlockedDOM(currentOpenTeam);
+                    decorateAndSortAccordionMembersDOM(currentOpenTeam);
                 }
                 refreshTurnRemainingBadge();
                 return res;
@@ -1045,12 +1565,23 @@
             var origMjRenderTeamMembers = window.renderTeamMembers;
             window.renderTeamMembers = function(teamName) {
                 var res = origMjRenderTeamMembers.apply(this, arguments);
-                decorateAccordionMembersBlockedDOM(teamName);
+                decorateAndSortAccordionMembersDOM(teamName);
                 return res;
             };
         }
 
-        // Support complet du Bac à Sable (updateSimuPhones & simuClickBuzzer) avec héritage blockedTeams !
+        // Support complet du Bac à Sable (updateSimuPhones, simuClickBuzzer & activateSandboxPlayerForStep5)
+        if (typeof window.activateSandboxPlayerForStep5 === 'function') {
+            var origActivateSandboxStep5 = window.activateSandboxPlayerForStep5;
+            window.activateSandboxPlayerForStep5 = function(uid) {
+                var p = (typeof allPlayersData !== 'undefined' && allPlayersData && uid) ? allPlayersData[uid] : null;
+                if (p) {
+                    recordMjLastBuzzer(uid, p.name, p.teamName, true);
+                }
+                return origActivateSandboxStep5.apply(this, arguments);
+            };
+        }
+
         if (typeof window.updateSimuPhones === 'function') {
             var origUpdateSimuPhones = window.updateSimuPhones;
             window.updateSimuPhones = function() {
@@ -1086,6 +1617,7 @@
                     if (!isStep4 && isPlayerBlockedOnThisTurn(uid, allPlayersData[uid])) {
                         return;
                     }
+                    recordMjLastBuzzer(uid, allPlayersData[uid].name, allPlayersData[uid].teamName, true);
                 }
                 return origSimuClickBuzzer.apply(this, arguments);
             };
@@ -1279,14 +1811,12 @@
                 return { valid: false, stale: false };
             }
 
-            // Barrière d'héritage équipe : rejette immédiatement tout membre (même nouveau venu) d'une équipe bloquée !
             if (effTeam && effTeam !== 'Solo' && liveBlockedTeams[effTeam] === true) {
                 if (!(uid && liveUnblockedUids[uid] === true)) {
                     return { valid: false, stale: false };
                 }
             }
 
-            // Preuve de vie absolue : rallume un joueur grisé par erreur réseau (mais jamais un joueur mis en pause kickedByMj !)
             if (p && p.active === false && !p.banned && !p.waitlisted && !p.kickedByMj) {
                 var nowWake = nowMjServerMs();
                 p.active = true;
@@ -1321,6 +1851,10 @@
             realLastSeenMap = {};
             liveBlockedTeams = {};
             liveUnblockedUids = {};
+            liveLastBuzzedUid = "";
+            liveLastBuzzedPseudo = "";
+            liveLastBuzzedTeam = "";
+            resetAllMjSortsToDefault();
             clearAllCaptainGraceTimers();
             cancelPendingArbitration();
 
@@ -1348,7 +1882,27 @@
                 refreshTurnRemainingBadge();
             });
 
-            // 2. Écouteurs temps réel des blocages (synchronise aussi le Lobby Équipes quand la Remote bloque !)
+            // 2. Suivi temps réel de la dernière prise de main (`lastBuzzer` + `buzzers`)
+            //    Garantit aussi le rafraîchissement immédiat du Lobby Équipes dès l'arrivée de `buzzers` !
+            rRef.child('lastBuzzer').on('value', function(snap) {
+                if (window.isSandboxMode) return;
+                var lb = snap.val();
+                if (lb && (lb.id || lb.pseudo)) {
+                    recordMjLastBuzzer(lb.id || "", lb.pseudo || "", lb.teamName || "", false);
+                    refreshBothMjLobbiesSafe();
+                }
+            });
+
+            rRef.child('buzzers').on('value', function(snap) {
+                if (window.isSandboxMode) return;
+                var b = snap.val();
+                if (b && (b.id || b.pseudo)) {
+                    recordMjLastBuzzer(b.id || "", b.pseudo || "", b.teamName || "", false);
+                }
+                refreshBothMjLobbiesSafe();
+            });
+
+            // 3. Écouteurs temps réel des blocages
             rRef.child('blockedPlayers').on('value', function(snap) {
                 if (window.isSandboxMode) return;
                 try { currentBlocked = snap.val() || {}; } catch (e) {}
@@ -1367,12 +1921,12 @@
                 refreshBothMjLobbiesSafe();
             });
 
-            // 3. Protection mémoire 28s dès chaque snapshot players
+            // 4. Protection mémoire 28s dès chaque snapshot players
             rRef.child('players').on('value', function() {
                 syncProtectedLastSeenInMemory();
             });
 
-            // 4. Remplacement total de l'ancien listener buzzAttempts de mj-room.js
+            // 5. Remplacement total de l'ancien listener buzzAttempts de mj-room.js
             try { rRef.child('buzzAttempts').off('value'); } catch (e) {}
 
             rRef.child('buzzAttempts').on('value', function(snap) {
@@ -1481,6 +2035,13 @@
                             if (typeof window.logEvent === 'function') {
                                 window.logEvent('BUZZ', "⚡ " + bestWinner.pseudo + " a pris la main !" + reacInfo);
                             }
+                            recordMjLastBuzzer(bestWinner.id, bestWinner.pseudo, bestWinner.teamName, false);
+                            var lbUpdate = {
+                                id: bestWinner.id,
+                                pseudo: bestWinner.pseudo,
+                                teamName: (bestWinner.teamName && bestWinner.teamName !== 'Solo') ? bestWinner.teamName : (liveLastBuzzedTeam || 'Solo'),
+                                at: firebase.database.ServerValue.TIMESTAMP
+                            };
                             rRef.child('gameState').set({
                                 status: 'taken',
                                 openSeq: roundSeq
@@ -1492,6 +2053,7 @@
                                     teamName: bestWinner.teamName,
                                     openSeq: roundSeq
                                 },
+                                'lastBuzzer': lbUpdate,
                                 'buzzAttempts': null
                             }).catch(function() {});
                         } else {
@@ -1528,6 +2090,9 @@
             window.injectFakeTutoData = function() {
                 sandboxBlockedTeams = {};
                 sandboxUnblockedUids = {};
+                sandboxLastBuzzedUid = "";
+                sandboxLastBuzzedTeam = "";
+                resetAllMjSortsToDefault();
                 return origInjectFakeTuto.apply(this, arguments);
             };
         }
@@ -1696,7 +2261,6 @@
                         }
                     };
 
-                    // Bloque toujours personnellement l'auteur du buzz par UID et pseudo (anti-blanchiment s'il change d'équipe !)
                     if (uid && isSafeFbKey(uid)) {
                         updates['blockedPlayers/__uid__' + uid] = true;
                         updates['unblockedPlayerUids/' + uid] = null;
@@ -1783,7 +2347,6 @@
                     liveBlockedTeams = {};
                     liveUnblockedUids = {};
                     try { currentBlocked = {}; } catch (e) {}
-                    // Conserve buzzers intact pour l'animation +3/+1 sur l'Écran Géant TV, mais nettoie tous les blocages du tour terminé !
                     roomRef.update({
                         'buzzAttempts': null,
                         'blockedPlayers': null,
@@ -1843,7 +2406,6 @@
         }
 
         // --- E. Menus Contextuels & Actions de Modération Blocage/Déblocage/Déplacement/Renommage ---
-        // 1. Menu Joueur (⋮) : affiche "🟢 Débloquer le buzzer" même si le blocage provient de `blockedTeams` !
         if (typeof window.openPlayerMenu === 'function') {
             var origOpenPlayerMenu = window.openPlayerMenu;
             window.openPlayerMenu = function(e, uid) {
@@ -1866,7 +2428,6 @@
             };
         }
 
-        // 2. Menu Équipe (⋮) : affiche "🟢 Débloquer les buzzers" si `blockedTeams[teamName]` ou un membre est bloqué
         if (typeof window.openTeamMenu === 'function') {
             var origOpenTeamMenu = window.openTeamMenu;
             window.openTeamMenu = function(e, teamName) {
@@ -1887,7 +2448,6 @@
             };
         }
 
-        // 3. Bloquer / Débloquer individuellement un joueur (`toggleBlockPlayer`)
         if (typeof window.toggleBlockPlayer === 'function') {
             window.toggleBlockPlayer = function(ps) {
                 if (!ps) return;
@@ -1947,7 +2507,6 @@
             };
         }
 
-        // 4. Bloquer / Débloquer toute une équipe (`toggleTeamBlock`) + Carton Jaune d'équipe (`warnTeam`)
         if (typeof window.toggleTeamBlock === 'function') {
             window.toggleTeamBlock = function(teamName) {
                 if (!teamName || !isSafeFbKey(teamName)) return;
@@ -2053,9 +2612,6 @@
             };
         }
 
-        // 5. Déplacement d'un joueur par le MJ (`togglePlayerTeam`) ou expulsion d'équipe (`expelTeamMember`) :
-        //    nettoie l'ancien `blockedPlayers/<pseudo>` hérité d'une équipe bloquée (tout en conservant `__uid__<uid>` s'il avait lui-même fauté !)
-        //    afin que le joueur prenne 100 % l'état de sa nouvelle destination !
         if (typeof window.togglePlayerTeam === 'function') {
             var origTogglePlayerTeam = window.togglePlayerTeam;
             window.togglePlayerTeam = function(u, newTeam) {
@@ -2075,7 +2631,6 @@
                 if (typeof roomRef !== 'undefined' && roomRef && u) {
                     var cleanUpd = {};
                     var hasClean = false;
-                    // S'il n'était pas l'auteur personnel d'une erreur (`__uid__`), retire le vieux blocage par pseudo hérité de l'ancienne table
                     if (oldTeam !== newTeam && oldTeam !== 'Solo' && liveBlockedTeams[oldTeam] && pName && isSafeFbKey(pName)) {
                         if (!(currentBlocked && currentBlocked['__uid__' + u] === true)) {
                             cleanUpd['blockedPlayers/' + pName] = null;
@@ -2111,7 +2666,7 @@
             };
         }
 
-        // 6. Renommage d'équipe par le MJ (`saveTeamFromModal`) : migre `blockedTeams/<AncienNom>` vers `<NouveauNom>`
+        // Renommage d'équipe par le MJ : migre `blockedTeams` ET `lastBuzzer/teamName`
         if (typeof window.saveTeamFromModal === 'function') {
             var origSaveTeamModalNet = window.saveTeamFromModal;
             window.saveTeamFromModal = function() {
@@ -2119,18 +2674,30 @@
                 var inp = document.getElementById('modal-t-name');
                 var newKey = inp ? inp.value.trim() : '';
                 var wasTeamBlk = !!(oldKey && (window.isSandboxMode ? sandboxBlockedTeams[oldKey] : liveBlockedTeams[oldKey]));
+                var wasLastBuzzTeam = !!(oldKey && (window.isSandboxMode ? (sandboxLastBuzzedTeam === oldKey) : (liveLastBuzzedTeam === oldKey)));
 
                 var res = origSaveTeamModalNet.apply(this, arguments);
 
-                if (oldKey && newKey && oldKey !== newKey && isSafeFbKey(newKey) && wasTeamBlk) {
+                if (oldKey && newKey && oldKey !== newKey && isSafeFbKey(newKey) && (wasTeamBlk || wasLastBuzzTeam)) {
                     if (window.isSandboxMode) {
-                        delete sandboxBlockedTeams[oldKey];
-                        sandboxBlockedTeams[newKey] = true;
+                        if (wasTeamBlk) {
+                            delete sandboxBlockedTeams[oldKey];
+                            sandboxBlockedTeams[newKey] = true;
+                        }
+                        if (wasLastBuzzTeam) {
+                            sandboxLastBuzzedTeam = newKey;
+                        }
                         refreshBothMjLobbiesSafe();
                     } else if (typeof roomRef !== 'undefined' && roomRef) {
                         var mig = {};
-                        mig['blockedTeams/' + oldKey] = null;
-                        mig['blockedTeams/' + newKey] = true;
+                        if (wasTeamBlk) {
+                            mig['blockedTeams/' + oldKey] = null;
+                            mig['blockedTeams/' + newKey] = true;
+                        }
+                        if (wasLastBuzzTeam) {
+                            liveLastBuzzedTeam = newKey;
+                            mig['lastBuzzer/teamName'] = newKey;
+                        }
                         roomRef.update(mig).catch(function() {});
                     }
                 }
@@ -2138,7 +2705,6 @@
             };
         }
 
-        // 7. Passage en 100% Solo en cours de tour (`saveRoomSettings`) : dissout `blockedTeams` tout en gardant les auteurs d'erreurs (`__uid__`) bloqués
         if (typeof window.saveRoomSettings === 'function') {
             var origSaveRoomSettingsNet = window.saveRoomSettings;
             window.saveRoomSettings = function() {
@@ -2175,11 +2741,14 @@
             };
         }
 
-        // Faille B côté MJ : forceBuzzer sans envoyer 75 Ko d'images Base64 dans buzzers
+        // Faille B côté MJ + mise à jour de `lastBuzzer` sur forceBuzzer
         if (typeof window.forceBuzzer === 'function') {
             var origForceBuzzer = window.forceBuzzer;
             window.forceBuzzer = function(u) {
                 if (window.isSandboxMode) {
+                    if (typeof allPlayersData !== 'undefined' && allPlayersData[u]) {
+                        recordMjLastBuzzer(u, allPlayersData[u].name, allPlayersData[u].teamName, true);
+                    }
                     return origForceBuzzer.apply(this, arguments);
                 }
                 if (typeof roomRef === 'undefined' || !roomRef || typeof allPlayersData === 'undefined') return;
@@ -2189,6 +2758,7 @@
                 if (typeof window.logEvent === 'function') {
                     window.logEvent('SYSTEM', "MJ a FORCÉ LE BUZZER pour " + p.name);
                 }
+                recordMjLastBuzzer(u, p.name, p.teamName || "Solo", false);
                 var fSeq = liveOpenSeq || nowMjServerMs();
                 roomRef.child('gameState').set({
                     status: 'taken',
@@ -2201,6 +2771,12 @@
                         pseudo: p.name,
                         teamName: p.teamName || "Solo",
                         openSeq: fSeq
+                    },
+                    'lastBuzzer': {
+                        id: u,
+                        pseudo: p.name,
+                        teamName: (p.teamName && p.teamName !== 'Solo') ? p.teamName : (liveLastBuzzedTeam || 'Solo'),
+                        at: firebase.database.ServerValue.TIMESTAMP
                     }
                 });
             };
@@ -2214,6 +2790,10 @@
                 realLastSeenMap = {};
                 liveBlockedTeams = {};
                 liveUnblockedUids = {};
+                liveLastBuzzedUid = "";
+                liveLastBuzzedPseudo = "";
+                liveLastBuzzedTeam = "";
+                resetAllMjSortsToDefault();
                 return origExecQuitMj.apply(this, arguments);
             };
         }
@@ -2422,7 +3002,6 @@
             };
         }
 
-        // Commandes Remote synchronisées avec openSeq + blockedTeams + __uid__ + unblockedPlayerUids
         window.openBuzzers = function() {
             if (typeof roomRef === 'undefined' || !roomRef) return;
             attachRemoteStateSeqWatcher();
