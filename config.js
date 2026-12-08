@@ -10,26 +10,27 @@ const APP_CONFIG = {
 
     // 🚀 CENTRALISATION DES VERSIONS (Architecture Modulaire Scindée)
     VERSIONS: {
-        CLIENT: "1.322", // Pour index.html + patch-player.js + patch-player-queue.js (3 Jauges & Salle d'Attente Mobile v1.322)
-        APP: "1.320",    // Pour mj.html + patch-mj-core.js + patch-mj-screen2.js + patch-mj-limits.js (Quotas 3 Jauges & File d'Attente v1.320)
-        REMOTE: "1.166", // Pour remote.html
-        SCORES: "1.197", // Pour scores.html + patch-scores.js (Filtrage File d'Attente Écran Géant v1.197)
-        GUIDE: "1.033"   // Pour guide.html + patch-guide.js (Documentation Quotas & File d'Attente v1.033)
+        CLIENT: "1.324", // index.html + patch-player.js + patch-player-queue.js + patch-net-guard.js (Bouclier Réseau Anti-Saturation v1.323)
+        APP: "1.322",    // mj.html + patch-mj-core.js + patch-mj-screen2.js + patch-mj-limits.js + patch-net-guard.js (Arbitre openSeq & Stabilité v1.321)
+        REMOTE: "1.168", // remote.html + patch-net-guard.js (Bouton Zoom/Réduction QR Écran 2 + Synchro openSeq v1.168)
+        SCORES: "1.197", // scores.html + patch-scores.js (Filtrage File d'Attente Écran Géant v1.197)
+        GUIDE: "1.033"   // guide.html + patch-guide.js (Documentation Quotas & File d'Attente v1.033)
     }
 };
 
 /* ============================================================================
  * CHARGEUR MODULAIRE INTELLIGENT BUZ'TA PUCE
  * Charge uniquement le(s) fichier(s) léger(s) correspondant à la page ouverte :
- * - index.html  -> patch-player.js + patch-player-queue.js
- * - mj.html     -> patch-mj-core.js + patch-mj-screen2.js + patch-mj-limits.js
+ * - index.html  -> patch-player.js + patch-player-queue.js + patch-net-guard.js
+ * - mj.html     -> patch-mj-core.js + patch-mj-screen2.js + patch-mj-limits.js + patch-net-guard.js
+ * - remote.html -> patch-net-guard.js
  * - scores.html -> patch-scores.js
  * - guide.html  -> patch-guide.js
  * ============================================================================ */
 (function() {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
-    // 1. Neutralisation synchrone dès <head> de l'ancien listener visibilitychange (v1.306) dans index-core.js
+    // 1A. Neutralisation synchrone dès <head> de l'ancien listener visibilitychange (v1.306) dans index-core.js
     var origDocAddEvent = document.addEventListener.bind(document);
     window.__buzOrigDocAddEvent = origDocAddEvent;
     document.addEventListener = function(type, listener, options) {
@@ -43,6 +44,41 @@ const APP_CONFIG = {
         }
         return origDocAddEvent(type, listener, options);
     };
+
+    // 1B. Calibrage anti-saturation dès <head> du Heartbeat Joueur (10s au lieu de 3s -> -70% d'écritures permanentes)
+    if (typeof window.setInterval === 'function') {
+        var origSetInterval = window.setInterval.bind(window);
+        window.__buzOrigSetInterval = origSetInterval;
+        window.setInterval = function(fn, delay) {
+            if (delay === 3000 && typeof fn === 'function') {
+                try {
+                    var hbSrc = Function.prototype.toString.call(fn);
+                    if (hbSrc.indexOf('lastSeen') !== -1 && hbSrc.indexOf('armServerOnDisconnect') !== -1) {
+                        delay = 10000;
+                    }
+                } catch (e) {}
+            }
+            return origSetInterval.apply(window, [fn, delay].concat(Array.prototype.slice.call(arguments, 2)));
+        };
+    }
+
+    // 1C. Neutralisation des faux positifs 'blur' mobile (bannière notif / centre de contrôle écran allumé) :
+    //     seuls visibilitychange (hidden), pagehide et freeze déclenchent la veille instantanée !
+    if (typeof window.addEventListener === 'function') {
+        var origWinAddEvent = window.addEventListener.bind(window);
+        window.__buzOrigWinAddEvent = origWinAddEvent;
+        window.addEventListener = function(type, listener, options) {
+            if (type === 'blur' && typeof listener === 'function') {
+                try {
+                    var bSrc = Function.prototype.toString.call(listener);
+                    if (bSrc.indexOf('onPlayerLeave') !== -1) {
+                        return;
+                    }
+                } catch (e) {}
+            }
+            return origWinAddEvent(type, listener, options);
+        };
+    }
 
     // 2. Résolution du dossier de config.js pour charger les modules au bon endroit
     var baseDir = "";
@@ -74,20 +110,22 @@ const APP_CONFIG = {
 
     // 3. Détection rapide par URL dès <head> (téléchargement parallèle sans latence via defer)
     var path = (window.location.pathname || '').toLowerCase();
+    var netVer = APP_CONFIG.VERSIONS.CLIENT + '_' + APP_CONFIG.VERSIONS.APP + '_' + APP_CONFIG.VERSIONS.REMOTE;
     if (/\/remote(\.html)?$/i.test(path)) {
-        return;
+        loadModuleScript('patch-net-guard.js', netVer, true);
     } else if (/\/guide(\.html)?$/i.test(path)) {
         loadModuleScript('patch-guide.js', APP_CONFIG.VERSIONS.GUIDE, true);
-        return;
     } else if (/\/mj(\.html)?$/i.test(path)) {
         loadModuleScript('patch-mj-core.js', APP_CONFIG.VERSIONS.APP, true);
         loadModuleScript('patch-mj-screen2.js', APP_CONFIG.VERSIONS.APP, true);
         loadModuleScript('patch-mj-limits.js', APP_CONFIG.VERSIONS.APP, true);
+        loadModuleScript('patch-net-guard.js', netVer, true);
     } else if (/\/scores(\.html)?$/i.test(path)) {
         loadModuleScript('patch-scores.js', APP_CONFIG.VERSIONS.SCORES, true);
     } else {
         loadModuleScript('patch-player.js', APP_CONFIG.VERSIONS.CLIENT, true);
         loadModuleScript('patch-player-queue.js', APP_CONFIG.VERSIONS.CLIENT, true);
+        loadModuleScript('patch-net-guard.js', netVer, true);
     }
 
     // 4. Filet de sécurité DOM au cas où un fichier aurait une URL personnalisée
@@ -95,10 +133,14 @@ const APP_CONFIG = {
         if (document.getElementById('step-game') && document.getElementById('btn-buzz')) {
             if (!window.__BUZ_PLAYER_PATCH_LOADED) loadModuleScript('patch-player.js', APP_CONFIG.VERSIONS.CLIENT, false);
             if (!window.__BUZ_PLAYER_QUEUE_PATCH_LOADED) loadModuleScript('patch-player-queue.js', APP_CONFIG.VERSIONS.CLIENT, false);
+            if (!window.__BUZ_NET_GUARD_LOADED) loadModuleScript('patch-net-guard.js', netVer, false);
         } else if (document.getElementById('screen-dashboard') && document.getElementById('mj-team-lobby-list')) {
             if (!window.__BUZ_MJ_CORE_PATCH_LOADED) loadModuleScript('patch-mj-core.js', APP_CONFIG.VERSIONS.APP, false);
             if (!window.__BUZ_MJ_SCREEN2_PATCH_LOADED) loadModuleScript('patch-mj-screen2.js', APP_CONFIG.VERSIONS.APP, false);
             if (!window.__BUZ_MJ_LIMITS_PATCH_LOADED) loadModuleScript('patch-mj-limits.js', APP_CONFIG.VERSIONS.APP, false);
+            if (!window.__BUZ_NET_GUARD_LOADED) loadModuleScript('patch-net-guard.js', netVer, false);
+        } else if (document.getElementById('screen-remote') && document.getElementById('zone-controls')) {
+            if (!window.__BUZ_NET_GUARD_LOADED) loadModuleScript('patch-net-guard.js', netVer, false);
         } else if (document.getElementById('giant-buzzer-wrapper') && document.getElementById('podium-screen') && !window.__BUZ_SCORES_PATCH_LOADED) {
             loadModuleScript('patch-scores.js', APP_CONFIG.VERSIONS.SCORES, false);
         } else if (document.getElementById('pane-eco') && document.getElementById('mock-buttons-list') && !window.__BUZ_GUIDE_PATCH_LOADED) {
