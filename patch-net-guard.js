@@ -1,44 +1,28 @@
 /* ============================================================================
- * BOUCLIER RÉSEAU ANTI-SATURATION + HÉRITAGE ÉQUIPE + VISUEL BLOCAGES & TRI PRO
+ * BOUCLIER RÉSEAU ANTI-SATURATION + PODIUM REMOTE & ANTI-DISPARITION + TRI PRO
  * Fichier : patch-net-guard.js
- * Versions : Client Joueurs v1.325 | Console MJ Pro v1.324 | Remote MJ v1.169
+ * Versions : Client v1.326 | Console MJ v1.325 | Remote v1.170 | Scores v1.198
  *
- * 1. FAILLE A (Joueurs v1.325) : Verrouillage local instantané au 1er clic sur
- *    le buzzer vert ("VÉRIFICATION..." maintenu sans retour parasite au vert ->
- *    1 seul clic par ouverture, fin de l'effet mitraillette, 1er chrono protégé).
- * 2. FAILLE B (Joueurs + MJ + Remote) : Suppression totale des images Base64
- *    (avatar & blason ~50-75 Ko) dans buzzAttempts ET dans buzzers (~95 octets).
- *    MJ, Scores et Remote utilisent les avatars déjà présents en mémoire locale.
- * 3. FAILLE C (MJ v1.324 + Remote v1.169) : Jeton d'ouverture monotone (openSeq)
- *    sur chaque ouverture/réouverture + Arbitre buzzAttempts triple barrière
- *    (rejet strict hors 'ready', purge des clics hors-ligne d'un ancien tour,
- *    et annulation immédiate de l'arbitrage 280 ms sur Reset / Fin de tour).
- * 4. FAILLE D (Présence & Capitaines) : Tolérance réseau portée à 28s face aux
- *    lags Wi-Fi (tout en gardant la veille bouton Accueil instantanée), délai
- *    de grâce anti-yo-yo de 12s avant destitution auto d'un capitaine en micro-
- *    coupure, et bannière Toast dorée non-bloquante sur mobile au lieu d'alert().
- * 5. FAILLE E (Mouchard debugLog) : Coupe-circuit sur BUZZ_PLAYER côté téléphones
- *    et anti-rafale sur les logs joueurs pour diviser par 2 les paquets Wi-Fi.
- * 6. REMOTE QR ÉCRAN 2 (Remote v1.169) : Bouton compact en haut à gauche de la
- *    zone joueur pour agrandir ou réduire en 1 appui le QR Code géant Écran 2.
- * 7. HÉRITAGE D'ÉTAT ÉQUIPE & ANTI-TRICHE (Joueurs v1.325 / MJ v1.324 / Remote v1.169) :
- *    - Verrou d'équipe temps réel `blockedTeams/<NomÉquipe>` + verrou personnel
- *      par `uid` (`__uid__<uid>`) et par `pseudo` + exception `unblockedPlayerUids`.
- *    - Tout joueur rejoignant ou déplacé dans une équipe épouse immédiatement
- *      l'état exact de l'équipe (Bloqué, Vert, Attendez, Occupé/Bien joué, Attente).
- *    - Anti-blanchiment : un joueur personnellement grillé sur le tour garde son
- *      blocage s'il change d'équipe ou de pseudo ; migration auto si équipe renommée.
- * 8. VISUEL BLOCAGES TOUR SUR CONSOLE MJ (MJ v1.324 — Solo, Équipes, Mixte & Tuto) :
- *    - Lobby Équipes : pastille ⛔ + badge "⛔ BLOQUÉE CE TOUR" ou "(⛔ X/Y bloqués)".
- *    - Lobby Joueurs & Accordéon Équipe : pastille ⛔ + badge "BLOQUÉ".
- *    - Bandeau supérieur : compteur dynamique "🎯 En lice ce tour : ...".
- * 9. TRI INTELLIGENT CONSOLE MJ (MJ v1.324 — Équipes, Joueurs & Accordéon) :
- *    - Tri par défaut : Dernier joueur / Dernière équipe ayant buzzé épinglé(e)
- *      tout en haut, suivi(e) en dessous du classement décroissant par points !
- *    - Persistance Firebase (`lastBuzzer`) conservée même après validation des
- *      points, Erreur, Reset ou rechargement F5.
- *    - Tri manuel conservé sur toutes les colonnes (ÉTAT, NOM/ÉQUIPE, MODE, 🟨,
- *      SCORE, BONUS, CPT) avec cycle 3 clics (Tri logique -> Inverse -> Retour Auto).
+ * 1. FAILLE A (Joueurs v1.326) : Verrouillage local instantané au 1er clic sur
+ *    le buzzer vert ("VÉRIFICATION..." maintenu sans retour parasite au vert)
+ *    + Rétrocompatibilité anti-crash Firebase (`avatar: ""`, `teamIcon: ""`).
+ * 2. FAILLE B (Joueurs + MJ + Remote) : Zéro image Base64 (~50-75 Ko) dans
+ *    buzzAttempts ET dans buzzers (~115 octets).
+ * 3. FAILLE C (MJ v1.325 + Remote v1.170) : Jeton d'ouverture monotone (openSeq)
+ *    + Arbitre buzzAttempts propulsé par Web Worker 280 ms (ne gèle jamais
+ *    quand Chrome est masqué sous Virtual DJ en plein écran !).
+ * 4. FAILLE D (Présence & Capitaines) : Tolérance réseau 28s face aux lags Wi-Fi,
+ *    grâce anti-yo-yo 12s Capitaine, et bannière Toast dorée non-bloquante.
+ * 5. FAILLE E (Mouchard debugLog) : Coupe-circuit BUZZ_PLAYER côté téléphones.
+ * 6. HÉRITAGE D'ÉTAT ÉQUIPE & ANTI-TRICHE (`blockedTeams` + `__uid__`).
+ * 7. VISUEL BLOCAGES TOUR & TRI INTELLIGENT CONSOLE MJ (Dernier buzz + Points).
+ * 8. PODIUM ATOMIQUE & RÉGIE FINALE REMOTE (MJ v1.325 / Remote v1.170 / Scores v1.198) :
+ *    - Bouton centré "🏁 Podium" en haut de la Remote (entre "🔍 QR Écran" et
+ *      "🛡️ Bonus Équipes") avec modale de sécurité armée en 1 seconde anti-double-clic.
+ *    - Écriture atomique `endGame` + `screenControl: { podiumView: 'podium' }`
+ *      depuis MJ et Remote + Bouclier `scores.html` anti-retour intempestif aux scores.
+ *    - Panneau Régie Fin de Partie sur la Remote : 3 boutons directs synchronisés
+ *      ("🏆 Podium", "📋 Scores", "🎉 Relancer") au-dessus du classement complet.
  * ============================================================================ */
 (function() {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -71,7 +55,7 @@
     }
 
     // ========================================================================
-    // VOLET 1 — BOUCLIER JOUEURS & HÉRITAGE D'ÉTAT ÉQUIPE (Client v1.325)
+    // VOLET 1 — BOUCLIER JOUEURS & HÉRITAGE D'ÉTAT ÉQUIPE (Client v1.326)
     // ========================================================================
     function initPlayerNetGuard() {
         var localBuzzLocked = false;
@@ -500,10 +484,14 @@
             var pPseudo = (typeof player !== 'undefined' && player && player.pseudo) ? player.pseudo : "Joueur";
             var pTeam = (typeof player !== 'undefined' && player && player.team) ? player.team : "Solo";
 
+            // Rétrocompatibilité anti-freeze : avatar: "" et teamIcon: "" (~20 octets, 0 Base64)
+            // empêchent tout crash Firebase si une ancienne Console MJ non rafraîchie lit le paquet !
             var payload = {
                 id: uid,
                 pseudo: pPseudo,
+                avatar: "",
                 teamName: pTeam,
+                teamIcon: "",
                 timestamp: firebase.database.ServerValue.TIMESTAMP,
                 clientTs: clientServerTs,
                 reactionMs: reactionMs
@@ -542,7 +530,7 @@
                 safetyUnlockTimer = null;
                 var curGs = (typeof gameState !== 'undefined') ? gameState : 'waiting';
                 var curWin = (typeof currentWinner !== 'undefined') ? currentWinner : null;
-                if (localBuzzLocked && lockedOpenKey === lockKeySnapshot && curGs === 'ready' && !curWin) {
+                if (localBuzzLocked && lockedOpenKey === lockKeySnapshot && (curGs === 'ready' || curGs === 'processing') && !curWin) {
                     releaseLocalBuzzLock();
                     if (typeof window.updateUI === 'function') {
                         try { window.updateUI(); } catch (e) {}
@@ -572,7 +560,7 @@
     }
 
     // ========================================================================
-    // VOLET 2 — CONSOLE MJ : ARBITRE + HÉRITAGE + VISUEL BLOCAGES + TRI (v1.324)
+    // VOLET 2 — CONSOLE MJ : ARBITRE WORKER + PODIUM ATOMIQUE + TRI (v1.325)
     // ========================================================================
     function initMjNetGuard() {
         var REAL_INACTIVE_TIMEOUT_MS = 28000;
@@ -587,18 +575,58 @@
 
         var arbSessionCounter = 0;
         var arbTimer = null;
+        var arbCallbacksBySession = {};
+        var arbDelayWorker = null;
+
+        // Web Worker dédié au timer 280 ms d'arbitrage : ne gèle JAMAIS quand Chrome est couvert par Virtual DJ !
+        if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+            try {
+                var arbWCode = [
+                    'var timers = {};',
+                    'self.onmessage = function(e) {',
+                    '  var d = e.data || {};',
+                    '  if (d.cmd === "start") {',
+                    '    if (timers[d.sid]) clearTimeout(timers[d.sid]);',
+                    '    timers[d.sid] = setTimeout(function() {',
+                    '      delete timers[d.sid];',
+                    '      self.postMessage({ sid: d.sid });',
+                    '    }, d.ms || 280);',
+                    '  } else if (d.cmd === "cancelAll") {',
+                    '    Object.keys(timers).forEach(function(k) { clearTimeout(timers[k]); });',
+                    '    timers = {};',
+                    '  }',
+                    '};'
+                ].join('\n');
+                arbDelayWorker = new Worker(URL.createObjectURL(new Blob([arbWCode], { type: 'application/javascript' })));
+                arbDelayWorker.onmessage = function(ev) {
+                    var sid = ev && ev.data ? ev.data.sid : 0;
+                    var cb = arbCallbacksBySession[sid];
+                    delete arbCallbacksBySession[sid];
+                    if (typeof cb === 'function') cb();
+                };
+            } catch (e) {
+                arbDelayWorker = null;
+            }
+        }
+
+        function scheduleUnthrottledArb(sessionId, delayMs, fn) {
+            if (arbDelayWorker) {
+                arbCallbacksBySession[sessionId] = fn;
+                arbDelayWorker.postMessage({ cmd: 'start', sid: sessionId, ms: delayMs });
+            } else {
+                arbTimer = setTimeout(fn, delayMs);
+            }
+        }
 
         var realLastSeenMap = {};
         var captainGraceTimers = {};
         var boundRoomId = "";
 
-        // État temps réel des blocages de tour (réel + Bac à Sable)
         var liveBlockedTeams = {};
         var liveUnblockedUids = {};
         var sandboxBlockedTeams = {};
         var sandboxUnblockedUids = {};
 
-        // Mémoire persistante du dernier joueur & de la dernière équipe ayant buzzé
         var liveLastBuzzedUid = "";
         var liveLastBuzzedPseudo = "";
         var liveLastBuzzedTeam = "";
@@ -627,6 +655,10 @@
 
         function cancelPendingArbitration() {
             arbSessionCounter++;
+            arbCallbacksBySession = {};
+            if (arbDelayWorker) {
+                try { arbDelayWorker.postMessage({ cmd: 'cancelAll' }); } catch (e) {}
+            }
             if (arbTimer) {
                 clearTimeout(arbTimer);
                 arbTimer = null;
@@ -660,7 +692,6 @@
             return s.gameMode || 'mixed';
         }
 
-        // --- Mémorisation & résolution du dernier joueur / dernière équipe ayant buzzé ---
         function recordMjLastBuzzer(uid, pseudo, teamName, isSandbox) {
             var pMap = (typeof allPlayersData !== 'undefined' && allPlayersData) ? allPlayersData : {};
             var resolvedUid = uid || "";
@@ -736,7 +767,6 @@
             return "";
         }
 
-        // --- Moteur de Tri 3 États sur les Colonnes (Tri logique -> Inverse -> Retour Auto) ---
         function isDescFirstColumn(col) {
             return (col === 'pts' || col === 'score' || col === 'bonus' || col === 'warn' || col === 'captain');
         }
@@ -766,7 +796,6 @@
             } else if (sortObj.asc === firstAsc) {
                 sortObj.asc = !firstAsc;
             } else {
-                // 3e clic sur la même colonne : retour au tri automatique Régie (Dernier buzz en haut + Classement points)
                 sortObj.col = 'default';
                 sortObj.asc = true;
             }
@@ -786,7 +815,6 @@
             return sortObj.asc ? "🔼" : "🔽";
         };
 
-        // Détermine avec certitude si un joueur est bloqué sur le tour en cours (Solo, Équipe ou Mixte)
         function isPlayerBlockedOnThisTurn(uid, pObj) {
             if (!pObj && typeof allPlayersData !== 'undefined' && allPlayersData && uid) {
                 pObj = allPlayersData[uid];
@@ -843,7 +871,6 @@
             };
         }
 
-        // --- VISUEL CONSOLE MJ : Styles Blocages + Badge "⚡ Dernier Buzz" ---
         function injectMjTurnBlockStyles() {
             if (document.getElementById('mj-turn-block-styles')) return;
             var st = document.createElement('style');
@@ -1030,13 +1057,11 @@
             }
         }
 
-        // --- TRI & DÉCORATION DOM DU LOBBY JOUEURS (#score-list, #inactive-list, #banned-list) ---
         function comparePlayerUidsForMjSort(uidA, uidB, sortObj, effLastUid, curBz, curGs) {
             var pMap = (typeof allPlayersData !== 'undefined' && allPlayersData) ? allPlayersData : {};
             var a = pMap[uidA] || {};
             var b = pMap[uidB] || {};
 
-            // 1. Urgence reconnexion toujours prioritaire en tête
             var recA = !!(a.recoveryRequest && a.recoveryRequest !== 'validated');
             var recB = !!(b.recoveryRequest && b.recoveryRequest !== 'validated');
             if (recA !== recB) return recA ? -1 : 1;
@@ -1044,7 +1069,6 @@
             var ptsA = Number(a.pts) || 0;
             var ptsB = Number(b.pts) || 0;
 
-            // 2. MODE PAR DÉFAUT : Dernier joueur qui a buzzé tout en haut + Classement par points décroissant en dessous !
             if (!sortObj || sortObj.col === 'default') {
                 if (effLastUid) {
                     if (uidA === effLastUid && uidB !== effLastUid) return -1;
@@ -1054,7 +1078,6 @@
                 return naturalCompare(a.name || "Inconnu", b.name || "Inconnu");
             }
 
-            // 3. MODE MANUEL SUR COLONNE CLIQUÉE (ÉTAT, NOM, MODE, 🟨, SCORE)
             var dir = sortObj.asc ? 1 : -1;
             var diff = 0;
 
@@ -1202,7 +1225,6 @@
             sortPlayerContainerDOM(bl, pSort, "", curBz, curGs);
         }
 
-        // --- TRI & DÉCORATION DOM DU LOBBY DES ÉQUIPES (#mj-team-lobby-list) ---
         function computeTeamSortRecord(tKey, rowEl, detailsEl, curBz, curGs) {
             var tMap = (typeof globalTeams !== 'undefined' && globalTeams) ? globalTeams : {};
             var pMap = (typeof allPlayersData !== 'undefined' && allPlayersData) ? allPlayersData : {};
@@ -1264,7 +1286,6 @@
         function compareTeamsForMjSort(A, B, sortObj, effLastTeam) {
             if (A.hasEmergency !== B.hasEmergency) return A.hasEmergency ? -1 : 1;
 
-            // MODE PAR DÉFAUT : Dernière équipe qui a buzzé tout en haut + Classement par points décroissant en dessous !
             if (!sortObj || sortObj.col === 'default') {
                 if (A.tier !== B.tier) return A.tier - B.tier;
                 if (A.tier === 0 && effLastTeam) {
@@ -1275,7 +1296,6 @@
                 return naturalCompare(A.key, B.key);
             }
 
-            // MODE MANUEL SUR COLONNE CLIQUÉE (ÉTAT, ÉQUIPE, SCORE, BONUS)
             var dir = sortObj.asc ? 1 : -1;
             var diff = 0;
 
@@ -1354,7 +1374,6 @@
                 if (oldLast) oldLast.remove();
                 row.classList.remove('mj-team-turn-blocked', 'mj-team-turn-partial', 'mj-team-last-buzz');
 
-                // Surbrillance verte en direct si l'équipe a actuellement la main (même si gameState est arrivé 5 ms avant buzzers)
                 if (rec.hasLiveBuzzer && !rec.hasEmergency) {
                     row.style.border = '2px solid #2ecc71';
                     row.style.background = 'rgba(46,204,113,0.1)';
@@ -1406,7 +1425,6 @@
             }
         }
 
-        // --- TRI & DÉCORATION DOM DE L'ACCORDÉON D'UNE ÉQUIPE (renderTeamMembers) ---
         function decorateAndSortAccordionMembersDOM(teamName) {
             injectMjTurnBlockStyles();
             if (!teamName) return;
@@ -1537,7 +1555,6 @@
             }
         }
 
-        // Surcharge non-destructive des 3 rendus Lobbies + Téléphones virtuels Bac à Sable
         if (typeof window.renderLobby === 'function') {
             var origMjRenderLobby = window.renderLobby;
             window.renderLobby = function() {
@@ -1570,7 +1587,6 @@
             };
         }
 
-        // Support complet du Bac à Sable (updateSimuPhones, simuClickBuzzer & activateSandboxPlayerForStep5)
         if (typeof window.activateSandboxPlayerForStep5 === 'function') {
             var origActivateSandboxStep5 = window.activateSandboxPlayerForStep5;
             window.activateSandboxPlayerForStep5 = function(uid) {
@@ -1674,7 +1690,7 @@
             rawSetInterval(syncProtectedLastSeenInMemory, 1500);
         }
 
-        // --- B. Succession Capitaine Anti-Yo-Yo (grâce 12s + silence pendant buzz) ---
+        // --- B. Succession Capitaine Anti-Yo-Yo ---
         function executeImmediateCaptainCrown(teamName) {
             if (window.isSandboxMode) return;
             if (typeof roomRef === 'undefined' || !roomRef || typeof allPlayersData === 'undefined' || !allPlayersData) return;
@@ -1778,7 +1794,7 @@
             };
         }
 
-        // --- C. Arbitre Blindé buzzAttempts (Barrières ready + openSeq + blockedTeams + __uid__ + 0 Base64) ---
+        // --- C. Arbitre Blindé buzzAttempts propulsé par Web Worker 280 ms ---
         function isAttemptEligibleForCurrentRound(attKey, att, expectedSeq, openedAtTs) {
             if (!att || typeof att !== 'object') return { valid: false, stale: true };
             var uid = att.id || attKey;
@@ -1845,6 +1861,26 @@
             refreshTurnRemainingBadge();
         }
 
+        function applyMjEndGameReadOnlyUI(rId) {
+            cancelPendingArbitration();
+            var dash = document.getElementById('screen-dashboard');
+            if (dash && !dash.classList.contains('readonly-mode')) {
+                dash.classList.add('readonly-mode');
+            }
+            var roB = document.getElementById('readonly-banner');
+            if (roB) roB.style.display = 'block';
+            var pBox = document.getElementById('player-box');
+            if (pBox) pBox.style.display = 'none';
+            if (rId && typeof db !== 'undefined' && db) {
+                try {
+                    var pubRef = db.ref('activeRooms/' + rId);
+                    pubRef.remove().catch(function() {});
+                    pubRef.onDisconnect().cancel().catch(function() {});
+                } catch (e) {}
+            }
+            refreshTurnRemainingBadge();
+        }
+
         function attachHardenedMjRoomListeners(rRef, rId) {
             if (!rRef) return;
             boundRoomId = String(rId || "");
@@ -1858,7 +1894,6 @@
             clearAllCaptainGraceTimers();
             cancelPendingArbitration();
 
-            // 1. Suivi temps réel du statut et du jeton openSeq
             rRef.child('gameState').on('value', function(snap) {
                 if (window.isSandboxMode) return;
                 var val = snap.val() || { status: 'waiting' };
@@ -1879,11 +1914,15 @@
                 if (st !== 'ready' && st !== 'processing') {
                     cancelPendingArbitration();
                 }
+
+                // Si la Fin de partie a été lancée depuis la Remote Animateur, synchronise automatiquement la Console MJ en mode Lecture Seule !
+                if (st === 'endGame') {
+                    applyMjEndGameReadOnlyUI(boundRoomId);
+                }
+
                 refreshTurnRemainingBadge();
             });
 
-            // 2. Suivi temps réel de la dernière prise de main (`lastBuzzer` + `buzzers`)
-            //    Garantit aussi le rafraîchissement immédiat du Lobby Équipes dès l'arrivée de `buzzers` !
             rRef.child('lastBuzzer').on('value', function(snap) {
                 if (window.isSandboxMode) return;
                 var lb = snap.val();
@@ -1902,7 +1941,6 @@
                 refreshBothMjLobbiesSafe();
             });
 
-            // 3. Écouteurs temps réel des blocages
             rRef.child('blockedPlayers').on('value', function(snap) {
                 if (window.isSandboxMode) return;
                 try { currentBlocked = snap.val() || {}; } catch (e) {}
@@ -1921,12 +1959,10 @@
                 refreshBothMjLobbiesSafe();
             });
 
-            // 4. Protection mémoire 28s dès chaque snapshot players
             rRef.child('players').on('value', function() {
                 syncProtectedLastSeenInMemory();
             });
 
-            // 5. Remplacement total de l'ancien listener buzzAttempts de mj-room.js
             try { rRef.child('buzzAttempts').off('value'); } catch (e) {}
 
             rRef.child('buzzAttempts').on('value', function(snap) {
@@ -1983,8 +2019,7 @@
                     openedAt: roundOpenedAt || firebase.database.ServerValue.TIMESTAMP
                 }).catch(function() {});
 
-                arbTimer = setTimeout(function() {
-                    arbTimer = null;
+                scheduleUnthrottledArb(mySession, ARB_WINDOW_MS, function() {
                     if (mySession !== arbSessionCounter) return;
 
                     rRef.child('buzzAttempts').once('value').then(function(finalSnap) {
@@ -2069,7 +2104,7 @@
                     }).catch(function() {
                         try { buzzProcessing = false; } catch (e) {}
                     });
-                }, ARB_WINDOW_MS);
+                });
             });
         }
 
@@ -2097,7 +2132,56 @@
             };
         }
 
-        // --- D. Surcharge atomique avec openSeq + blockedTeams + __uid__ des commandes MJ ---
+        // --- D. PODIUM ATOMIQUE DEPUIS LA CONSOLE MJ (Corrige le bug du Podium qui disparaît !) ---
+        if (typeof window.triggerEndGame === 'function') {
+            var origTriggerEndGame = window.triggerEndGame;
+            window.triggerEndGame = function() {
+                if (window.isSandboxMode) {
+                    return origTriggerEndGame.apply(this, arguments);
+                }
+                window.mjConfirm(
+                    "🏁 Fin de Partie",
+                    "Clôturer la partie maintenant ?\n\nCela affichera le Podium Final sur l'Écran Géant et archivera cette salle en Lecture Seule.",
+                    function() {
+                        if (typeof roomRef === 'undefined' || !roomRef) return;
+                        cancelPendingArbitration();
+                        liveOpenSeq = 0;
+                        liveStatus = 'endGame';
+                        var nowEnd = Date.now();
+                        if (typeof window.logEvent === 'function') {
+                            window.logEvent('SYSTEM', "🏁 MJ a déclenché la FIN DE PARTIE");
+                        }
+                        // Écriture ATOMIQUE : verrouille screenControl/podiumView sur 'podium' dans le même paquet que endGame !
+                        roomRef.update({
+                            'isArchived': true,
+                            'buzzers': null,
+                            'buzzAttempts': null,
+                            'blockedPlayers': null,
+                            'blockedTeams': null,
+                            'unblockedPlayerUids': null,
+                            'gameState': {
+                                status: 'endGame',
+                                openSeq: 0,
+                                timestamp: nowEnd
+                            },
+                            'screenControl': {
+                                qrZoomed: false,
+                                podiumView: 'podium',
+                                relaunchSeq: nowEnd,
+                                updatedAt: firebase.database.ServerValue.TIMESTAMP
+                            }
+                        }).catch(function() {});
+
+                        var curId = (typeof roomID !== 'undefined' && roomID) ? roomID : boundRoomId;
+                        applyMjEndGameReadOnlyUI(curId);
+                    },
+                    "🏁 Afficher le Podium",
+                    "var(--gold)"
+                );
+            };
+        }
+
+        // --- E. Surcharge atomique avec openSeq + blockedTeams + __uid__ des commandes MJ ---
         if (typeof window.openNextQuestion === 'function') {
             var origOpenNextQuestion = window.openNextQuestion;
             window.openNextQuestion = function() {
@@ -2405,7 +2489,7 @@
             };
         }
 
-        // --- E. Menus Contextuels & Actions de Modération Blocage/Déblocage/Déplacement/Renommage ---
+        // --- F. Menus Contextuels & Actions de Modération ---
         if (typeof window.openPlayerMenu === 'function') {
             var origOpenPlayerMenu = window.openPlayerMenu;
             window.openPlayerMenu = function(e, uid) {
@@ -2666,7 +2750,6 @@
             };
         }
 
-        // Renommage d'équipe par le MJ : migre `blockedTeams` ET `lastBuzzer/teamName`
         if (typeof window.saveTeamFromModal === 'function') {
             var origSaveTeamModalNet = window.saveTeamFromModal;
             window.saveTeamFromModal = function() {
@@ -2741,7 +2824,6 @@
             };
         }
 
-        // Faille B côté MJ + mise à jour de `lastBuzzer` sur forceBuzzer
         if (typeof window.forceBuzzer === 'function') {
             var origForceBuzzer = window.forceBuzzer;
             window.forceBuzzer = function(u) {
@@ -2805,7 +2887,7 @@
     }
 
     // ========================================================================
-    // VOLET 3 — BOUCLIER REMOTE ANIMATEUR + BOUTON QR + BLOCKEDTEAMS (v1.169)
+    // VOLET 3 — BOUCLIER REMOTE ANIMATEUR + PODIUM SÉCURISÉ 1S & RÉGIE (v1.170)
     // ========================================================================
     function initRemoteNetGuard() {
         var remoteSrvOffset = 0;
@@ -2814,6 +2896,8 @@
         var watchedRemoteRoom = "";
         var remoteQrZoomed = false;
         var remoteEndGame = false;
+        var remotePodiumView = "podium";
+        var podiumArmTimer = null;
 
         function enforceRemoteVersionDisplay() {
             if (typeof APP_CONFIG === 'undefined' || !APP_CONFIG.VERSIONS || !APP_CONFIG.VERSIONS.REMOTE) return;
@@ -2831,19 +2915,20 @@
             new MutationObserver(enforceRemoteVersionDisplay).observe(remVerNode, { childList: true, characterData: true, subtree: true });
         }
 
-        function injectRemoteQrButtonStyles() {
+        function injectRemoteTopAndFinalStyles() {
             if (document.getElementById('buz-remote-qr-styles')) return;
             var st = document.createElement('style');
             st.id = 'buz-remote-qr-styles';
             st.textContent = [
+                '#zone-player { padding-top: 38px !important; box-sizing: border-box !important; }',
                 '.btn-remote-qr {',
-                '  position: absolute; top: 10px; left: 10px; z-index: 20;',
-                '  background: rgba(15, 23, 42, 0.72); color: #38bdf8;',
-                '  border: 1px solid #38bdf8; padding: 5px 10px; border-radius: 6px;',
-                '  font-size: 0.8rem; font-weight: 700; cursor: pointer;',
+                '  position: absolute; top: 9px; left: 9px; z-index: 20;',
+                '  background: rgba(15, 23, 42, 0.78); color: #38bdf8;',
+                '  border: 1px solid #38bdf8; padding: 5px 9px; border-radius: 6px;',
+                '  font-size: 0.77rem; font-weight: 800; cursor: pointer;',
                 '  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);',
-                '  display: flex; align-items: center; gap: 5px;',
-                '  transition: all 0.16s ease; user-select: none;',
+                '  display: flex; align-items: center; gap: 4px;',
+                '  transition: all 0.16s ease; user-select: none; white-space: nowrap;',
                 '}',
                 '.btn-remote-qr:active { transform: scale(0.95); }',
                 '.btn-remote-qr.is-zoomed {',
@@ -2851,53 +2936,358 @@
                 '  color: #0f172a; border-color: #fef08a;',
                 '  box-shadow: 0 0 14px rgba(250, 204, 21, 0.55), 0 2px 6px rgba(0, 0, 0, 0.45);',
                 '}',
-                '.btn-remote-qr:disabled {',
+                '.btn-remote-endgame {',
+                '  position: absolute; top: 9px; left: 50%; transform: translateX(-50%); z-index: 20;',
+                '  background: linear-gradient(135deg, rgba(234, 179, 8, 0.22), rgba(161, 98, 7, 0.28));',
+                '  color: #fde047; border: 1px solid rgba(250, 204, 21, 0.72);',
+                '  padding: 5px 10px; border-radius: 6px; font-size: 0.77rem; font-weight: 800;',
+                '  cursor: pointer; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);',
+                '  display: flex; align-items: center; gap: 4px;',
+                '  transition: all 0.16s ease; user-select: none; white-space: nowrap;',
+                '}',
+                '.btn-remote-endgame:active { transform: translateX(-50%) scale(0.95); }',
+                '.btn-toggle-teams {',
+                '  top: 9px !important; right: 9px !important; padding: 5px 9px !important;',
+                '  font-size: 0.77rem !important; font-weight: 800 !important; white-space: nowrap;',
+                '}',
+                '.btn-remote-qr:disabled, .btn-remote-endgame:disabled {',
                 '  background: #64748b !important; border-color: #94a3b8 !important;',
                 '  color: #cbd5e1 !important; opacity: 0.65 !important;',
-                '  box-shadow: none !important; cursor: not-allowed !important; transform: none !important;',
+                '  box-shadow: none !important; cursor: not-allowed !important;',
                 '}',
                 'body.day-mode .btn-remote-qr:not(.is-zoomed):not(:disabled) {',
                 '  background: #eff6ff; color: #1d4ed8; border-color: #2563eb;',
-                '}'
+                '}',
+                'body.day-mode .btn-remote-endgame:not(:disabled) {',
+                '  background: #fef9c3; color: #854d0e; border-color: #ca8a04;',
+                '}',
+                /* Modale Fin de Partie sécurisée 1 seconde */
+                '#remote-podium-safety-modal {',
+                '  display: none; position: fixed; inset: 0; z-index: 10050;',
+                '  background: rgba(2, 6, 23, 0.86); backdrop-filter: blur(8px);',
+                '  align-items: center; justify-content: center; padding: 18px; box-sizing: border-box;',
+                '}',
+                '#remote-podium-safety-modal.open { display: flex; }',
+                '.rpsm-card {',
+                '  width: 100%; max-width: 350px; background: rgba(15, 23, 42, 0.98);',
+                '  border: 2px solid #facc15; border-radius: 18px; padding: 20px 18px;',
+                '  text-align: center; box-shadow: 0 18px 45px rgba(0, 0, 0, 0.75); color: #f8fafc;',
+                '}',
+                'body.day-mode .rpsm-card { background: #ffffff; color: #0f172a; border-color: #ca8a04; }',
+                '.rpsm-title { margin: 0 0 8px 0; font-size: 1.15rem; font-weight: 900; color: #facc15; }',
+                'body.day-mode .rpsm-title { color: #b45309; }',
+                '.rpsm-desc { margin: 0 0 16px 0; font-size: 0.88rem; line-height: 1.4; color: #cbd5e1; }',
+                'body.day-mode .rpsm-desc { color: #334155; }',
+                '.rpsm-actions { display: flex; gap: 10px; }',
+                '.rpsm-btn {',
+                '  flex: 1; padding: 13px 10px; border-radius: 12px; font-size: 0.9rem;',
+                '  font-weight: 900; cursor: pointer; border: none; transition: all 0.15s ease;',
+                '}',
+                '.rpsm-btn-cancel {',
+                '  background: linear-gradient(135deg, #2563eb, #1d4ed8); color: #ffffff;',
+                '  border: 1px solid #60a5fa; box-shadow: 0 4px 0 #1e3a8a;',
+                '}',
+                '.rpsm-btn-cancel:active { transform: translateY(2px); box-shadow: 0 2px 0 #1e3a8a; }',
+                '.rpsm-btn-confirm {',
+                '  background: linear-gradient(135deg, #facc15, #eab308); color: #0f172a;',
+                '  border: 1px solid #fef08a; box-shadow: 0 4px 0 #a16207, 0 0 16px rgba(250,204,21,0.35);',
+                '}',
+                '.rpsm-btn-confirm:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 2px 0 #a16207; }',
+                '.rpsm-btn-confirm:disabled {',
+                '  background: #64748b !important; border-color: #94a3b8 !important;',
+                '  color: #cbd5e1 !important; box-shadow: none !important; cursor: not-allowed !important;',
+                '  opacity: 0.72 !important; transform: none !important;',
+                '}',
+                /* Panneau Régie Finale en haut de #zone-leaderboard */
+                '#remote-final-regie-card {',
+                '  background: linear-gradient(180deg, rgba(30, 41, 59, 0.95), rgba(15, 23, 42, 0.98));',
+                '  border: 2px solid rgba(250, 204, 21, 0.7); border-radius: 14px;',
+                '  padding: 10px 10px 11px 10px; margin-bottom: 12px; flex-shrink: 0;',
+                '  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);',
+                '}',
+                'body.day-mode #remote-final-regie-card {',
+                '  background: #f8fafc; border-color: #ca8a04;',
+                '}',
+                '.rfrc-head {',
+                '  display: flex; align-items: center; justify-content: space-between;',
+                '  margin-bottom: 8px; gap: 6px;',
+                '}',
+                '.rfrc-title { font-size: 0.76rem; font-weight: 900; color: #facc15; letter-spacing: 0.4px; text-transform: uppercase; }',
+                'body.day-mode .rfrc-title { color: #b45309; }',
+                '.rfrc-live-pill {',
+                '  font-size: 0.7rem; font-weight: 800; padding: 2px 8px; border-radius: 10px;',
+                '  background: rgba(250, 204, 21, 0.18); color: #fde047; border: 1px solid rgba(250, 204, 21, 0.5);',
+                '}',
+                '.rfrc-live-pill.is-scores {',
+                '  background: rgba(59, 130, 246, 0.22); color: #93c5fd; border-color: rgba(96, 165, 250, 0.6);',
+                '}',
+                'body.day-mode .rfrc-live-pill { background: #fef9c3; color: #854d0e; border-color: #eab308; }',
+                'body.day-mode .rfrc-live-pill.is-scores { background: #dbeafe; color: #1e40af; border-color: #3b82f6; }',
+                '.rfrc-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 7px; }',
+                '.rfrc-btn {',
+                '  padding: 10px 6px; border-radius: 10px; font-size: 0.8rem; font-weight: 900;',
+                '  cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center;',
+                '  gap: 3px; border: 1px solid rgba(255,255,255,0.18); color: #ffffff;',
+                '  transition: transform 0.1s ease, box-shadow 0.15s ease, filter 0.15s ease;',
+                '}',
+                '.rfrc-btn:active { transform: translateY(2px); }',
+                '.rfrc-btn-podium { background: linear-gradient(135deg, #ca8a04, #a16207); box-shadow: 0 3px 0 #713f12; }',
+                '.rfrc-btn-podium.is-active {',
+                '  background: linear-gradient(135deg, #facc15, #eab308); color: #0f172a; border-color: #fef08a;',
+                '  box-shadow: 0 3px 0 #a16207, 0 0 14px rgba(250, 204, 21, 0.55);',
+                '}',
+                '.rfrc-btn-scores { background: linear-gradient(135deg, #1d4ed8, #1e3a8a); box-shadow: 0 3px 0 #172554; }',
+                '.rfrc-btn-scores.is-active {',
+                '  background: linear-gradient(135deg, #3b82f6, #2563eb); color: #ffffff; border-color: #93c5fd;',
+                '  box-shadow: 0 3px 0 #1e3a8a, 0 0 14px rgba(59, 130, 246, 0.55);',
+                '}',
+                '.rfrc-btn-relaunch { background: linear-gradient(135deg, #16a34a, #15803d); border-color: #4ade80; box-shadow: 0 3px 0 #14532d; }'
             ].join('\n');
             document.head.appendChild(st);
         }
 
-        function refreshRemoteQrButtonUI() {
-            injectRemoteQrButtonStyles();
+        function ensureRemotePodiumSafetyModal() {
+            injectRemoteTopAndFinalStyles();
+            var modal = document.getElementById('remote-podium-safety-modal');
+            if (modal) return modal;
+
+            modal = document.createElement('div');
+            modal.id = 'remote-podium-safety-modal';
+            modal.innerHTML = [
+                '<div class="rpsm-card">',
+                '  <h3 class="rpsm-title">🏁 FIN DE PARTIE & PODIUM</h3>',
+                '  <p class="rpsm-desc">Clôturer la partie maintenant et projeter le <b>Podium Final</b> avec les confettis sur l\'Écran Géant ?</p>',
+                '  <div class="rpsm-actions">',
+                '    <button type="button" id="rpsm-cancel-btn" class="rpsm-btn rpsm-btn-cancel" title="Annuler">Annuler</button>',
+                '    <button type="button" id="rpsm-confirm-btn" class="rpsm-btn rpsm-btn-confirm" disabled title="Lancer le Podium">⏳ 1s...</button>',
+                '  </div>',
+                '</div>'
+            ].join('');
+            document.body.appendChild(modal);
+
+            document.getElementById('rpsm-cancel-btn').onclick = function(ev) {
+                if (ev) ev.stopPropagation();
+                closeRemotePodiumSafetyModal();
+            };
+            modal.addEventListener('click', function(ev) {
+                if (ev.target === modal) closeRemotePodiumSafetyModal();
+            });
+            document.getElementById('rpsm-confirm-btn').onclick = function(ev) {
+                if (ev) ev.stopPropagation();
+                if (this.disabled) return;
+                closeRemotePodiumSafetyModal();
+                executeAtomicRemoteEndGame();
+            };
+            return modal;
+        }
+
+        function closeRemotePodiumSafetyModal() {
+            if (podiumArmTimer) {
+                clearTimeout(podiumArmTimer);
+                podiumArmTimer = null;
+            }
+            var modal = document.getElementById('remote-podium-safety-modal');
+            if (modal) modal.classList.remove('open');
+        }
+
+        window.openRemoteEndGameModal = function() {
+            if (remoteEndGame) return;
+            var modal = ensureRemotePodiumSafetyModal();
+            var confirmBtn = document.getElementById('rpsm-confirm-btn');
+            if (podiumArmTimer) clearTimeout(podiumArmTimer);
+
+            if (confirmBtn) {
+                confirmBtn.disabled = true;
+                confirmBtn.innerText = '⏳ Patientez 1s...';
+            }
+            modal.classList.add('open');
+
+            // Armement anti-double-tap exactement 1 seconde (1000 ms), puis clic instantané !
+            podiumArmTimer = setTimeout(function() {
+                podiumArmTimer = null;
+                var btnNow = document.getElementById('rpsm-confirm-btn');
+                if (btnNow && modal.classList.contains('open')) {
+                    btnNow.disabled = false;
+                    btnNow.innerText = '🏆 LANCER PODIUM';
+                }
+            }, 1000);
+        };
+
+        function executeAtomicRemoteEndGame() {
+            if (typeof roomRef === 'undefined' || !roomRef) return;
+            attachRemoteStateSeqWatcher();
+            remoteLiveSeq = 0;
+            remoteEndGame = true;
+            remotePodiumView = 'podium';
+            var nowTs = Date.now();
+
+            if (typeof window.logEvent === 'function') {
+                window.logEvent('SYSTEM', "🏁 FIN DE PARTIE lancée depuis la Remote Animateur");
+            }
+
+            // Écriture ATOMIQUE identique à la Console MJ : empêche à 100 % le podium de disparaître vers les scores !
+            roomRef.update({
+                'isArchived': true,
+                'buzzers': null,
+                'buzzAttempts': null,
+                'blockedPlayers': null,
+                'blockedTeams': null,
+                'unblockedPlayerUids': null,
+                'gameState': {
+                    status: 'endGame',
+                    openSeq: 0,
+                    timestamp: nowTs
+                },
+                'screenControl': {
+                    qrZoomed: false,
+                    podiumView: 'podium',
+                    relaunchSeq: nowTs,
+                    updatedAt: firebase.database.ServerValue.TIMESTAMP
+                }
+            }).catch(function() {});
+
+            if (typeof roomID !== 'undefined' && roomID && typeof db !== 'undefined' && db) {
+                try {
+                    var pubRef = db.ref('activeRooms/' + roomID);
+                    pubRef.remove().catch(function() {});
+                    pubRef.onDisconnect().cancel().catch(function() {});
+                } catch (e) {}
+            }
+
+            ensureRemoteFinalRegiePanel();
+            refreshRemoteFinalRegieUI();
+        }
+
+        // Régie Finale dans #zone-leaderboard : bascule Podium / Scores / Relancer en direct
+        function ensureRemoteFinalRegiePanel() {
+            injectRemoteTopAndFinalStyles();
+            var lbZone = document.getElementById('zone-leaderboard');
+            if (!lbZone) return;
+
+            var oldBtn = lbZone.querySelector('button[onclick*="relaunchPodium"]');
+            if (oldBtn) {
+                oldBtn.style.display = 'none';
+            }
+
+            if (document.getElementById('remote-final-regie-card')) return;
+
+            var card = document.createElement('div');
+            card.id = 'remote-final-regie-card';
+            card.innerHTML = [
+                '<div class="rfrc-head">',
+                '  <span class="rfrc-title">📺 ÉCRAN GÉANT (FIN DE PARTIE)</span>',
+                '  <span id="rfrc-live-badge" class="rfrc-live-pill">🏆 Podium affiché</span>',
+                '</div>',
+                '<div class="rfrc-grid">',
+                '  <button type="button" id="rfrc-btn-podium" class="rfrc-btn rfrc-btn-podium is-active" title="Afficher le Podium Top 3 sur l\'Écran Géant">',
+                '    <span style="font-size:1.15rem;">🏆</span><span>PODIUM</span>',
+                '  </button>',
+                '  <button type="button" id="rfrc-btn-scores" class="rfrc-btn rfrc-btn-scores" title="Basculer l\'Écran Géant sur le tableau complet des scores">',
+                '    <span style="font-size:1.15rem;">📋</span><span>SCORES</span>',
+                '  </button>',
+                '  <button type="button" id="rfrc-btn-relaunch" class="rfrc-btn rfrc-btn-relaunch" title="Relancer l\'animation des trophées et les confettis">',
+                '    <span style="font-size:1.15rem;">🎉</span><span id="rfrc-relaunch-lbl">RELANCER</span>',
+                '  </button>',
+                '</div>'
+            ].join('');
+            lbZone.insertBefore(card, lbZone.firstChild);
+
+            document.getElementById('rfrc-btn-podium').onclick = function() {
+                window.setRemoteFinalScreenView('podium');
+            };
+            document.getElementById('rfrc-btn-scores').onclick = function() {
+                window.setRemoteFinalScreenView('leaderboard');
+            };
+            document.getElementById('rfrc-btn-relaunch').onclick = function() {
+                window.relaunchPodium();
+            };
+        }
+
+        function refreshRemoteFinalRegieUI() {
+            ensureRemoteFinalRegiePanel();
+            var badge = document.getElementById('rfrc-live-badge');
+            var bPod = document.getElementById('rfrc-btn-podium');
+            var bScr = document.getElementById('rfrc-btn-scores');
+            var isScores = (remotePodiumView === 'leaderboard');
+
+            if (badge) {
+                badge.className = isScores ? 'rfrc-live-pill is-scores' : 'rfrc-live-pill';
+                badge.innerText = isScores ? '📋 Scores affichés' : '🏆 Podium affiché';
+            }
+            if (bPod) bPod.classList.toggle('is-active', !isScores);
+            if (bScr) bScr.classList.toggle('is-active', isScores);
+        }
+
+        window.setRemoteFinalScreenView = function(viewMode) {
+            if (typeof roomRef === 'undefined' || !roomRef) return;
+            var target = (viewMode === 'leaderboard') ? 'leaderboard' : 'podium';
+            remotePodiumView = target;
+            refreshRemoteFinalRegieUI();
+
+            roomRef.child('screenControl').update({
+                podiumView: target,
+                qrZoomed: false,
+                updatedAt: firebase.database.ServerValue.TIMESTAMP
+            }).catch(function() {});
+
+            if (typeof window.logEvent === 'function') {
+                window.logEvent('SYSTEM', target === 'podium' ? "Affichage Podium Écran Géant" : "Affichage Tableau des Scores Écran Géant");
+            }
+        };
+
+        function refreshRemoteTopButtonsUI() {
+            injectRemoteTopAndFinalStyles();
             var zone = document.getElementById('zone-player');
             if (!zone) return;
 
-            var btn = document.getElementById('btn-remote-qr-zoom');
-            if (!btn) {
-                btn = document.createElement('button');
-                btn.type = 'button';
-                btn.id = 'btn-remote-qr-zoom';
-                btn.className = 'btn-remote-qr';
-                btn.onclick = function(ev) {
+            // 1. Bouton Gauche : 🔍 QR Écran
+            var btnQr = document.getElementById('btn-remote-qr-zoom');
+            if (!btnQr) {
+                btnQr = document.createElement('button');
+                btnQr.type = 'button';
+                btnQr.id = 'btn-remote-qr-zoom';
+                btnQr.className = 'btn-remote-qr';
+                btnQr.onclick = function(ev) {
                     if (ev) ev.stopPropagation();
                     window.toggleRemoteQrZoom();
                 };
-                zone.appendChild(btn);
+                zone.appendChild(btnQr);
+            }
+
+            // 2. Bouton Centre (aligné entre QR Écran et Bonus Équipes) : 🏁 Podium
+            var btnEnd = document.getElementById('btn-remote-endgame-trigger');
+            if (!btnEnd) {
+                btnEnd = document.createElement('button');
+                btnEnd.type = 'button';
+                btnEnd.id = 'btn-remote-endgame-trigger';
+                btnEnd.className = 'btn-remote-endgame';
+                btnEnd.innerHTML = '🏁 Podium';
+                btnEnd.title = "Clôturer la partie et lancer le Podium Final (sécurité 1s)";
+                btnEnd.onclick = function(ev) {
+                    if (ev) ev.stopPropagation();
+                    window.openRemoteEndGameModal();
+                };
+                zone.appendChild(btnEnd);
             }
 
             if (remoteEndGame) {
-                btn.disabled = true;
-                btn.classList.remove('is-zoomed');
-                btn.innerHTML = '🔍 QR Écran';
-                btn.title = "Indisponible pendant le Podium de fin de partie";
+                btnQr.disabled = true;
+                btnQr.classList.remove('is-zoomed');
+                btnQr.innerHTML = '🔍 QR Écran';
+                btnEnd.disabled = true;
                 return;
             }
 
-            btn.disabled = false;
+            btnEnd.disabled = false;
+            btnQr.disabled = false;
             if (remoteQrZoomed) {
-                btn.classList.add('is-zoomed');
-                btn.innerHTML = '🔍 Réduire QR';
-                btn.title = "Réduire le QR Code géant sur l'Écran 2";
+                btnQr.classList.add('is-zoomed');
+                btnQr.innerHTML = '🔍 Réduire QR';
+                btnQr.title = "Réduire le QR Code géant sur l'Écran 2";
             } else {
-                btn.classList.remove('is-zoomed');
-                btn.innerHTML = '🔍 QR Écran';
-                btn.title = "Agrandir le QR Code en plein centre sur l'Écran 2";
+                btnQr.classList.remove('is-zoomed');
+                btnQr.innerHTML = '🔍 QR Écran';
+                btnQr.title = "Agrandir le QR Code en plein centre sur l'Écran 2";
             }
         }
 
@@ -2907,7 +3297,7 @@
             attachRemoteStateSeqWatcher();
             var nextZ = !remoteQrZoomed;
             remoteQrZoomed = nextZ;
-            refreshRemoteQrButtonUI();
+            refreshRemoteTopButtonsUI();
 
             roomRef.child('screenControl').update({
                 qrZoomed: nextZ,
@@ -2944,18 +3334,42 @@
                 var val = snap.val();
                 var st = (val && val.status) ? val.status : 'waiting';
                 remoteEndGame = (st === 'endGame');
+                if (remoteEndGame) {
+                    closeRemotePodiumSafetyModal();
+                    ensureRemoteFinalRegiePanel();
+                    refreshRemoteFinalRegieUI();
+                }
                 if (val && typeof val.openSeq === 'number' && val.openSeq > 0) {
                     remoteLiveSeq = val.openSeq;
                     if (val.openSeq > remoteLastGenSeq) remoteLastGenSeq = val.openSeq;
                 } else if (!val || (st !== 'ready' && st !== 'processing' && st !== 'taken')) {
                     remoteLiveSeq = 0;
                 }
-                refreshRemoteQrButtonUI();
+                refreshRemoteTopButtonsUI();
             });
 
-            roomRef.child('screenControl/qrZoomed').on('value', function(snap) {
-                remoteQrZoomed = (snap.val() === true);
-                refreshRemoteQrButtonUI();
+            roomRef.child('screenControl').on('value', function(snap) {
+                var sc = snap.val() || {};
+                remoteQrZoomed = (sc.qrZoomed === true);
+                if (sc.podiumView === 'leaderboard' || sc.podiumView === 'podium') {
+                    remotePodiumView = sc.podiumView;
+                }
+                refreshRemoteTopButtonsUI();
+                if (remoteEndGame) {
+                    refreshRemoteFinalRegieUI();
+                }
+            });
+
+            // Rafraîchit aussi le classement final en direct si un bonus/score est ajusté après coup
+            roomRef.child('players').on('value', function() {
+                if (remoteEndGame && typeof window.renderLeaderboard === 'function') {
+                    try { window.renderLeaderboard(); } catch (e) {}
+                }
+            });
+            roomRef.child('teams').on('value', function() {
+                if (remoteEndGame && typeof window.renderLeaderboard === 'function') {
+                    try { window.renderLeaderboard(); } catch (e) {}
+                }
             });
         }
 
@@ -2965,7 +3379,8 @@
                 var res = origLaunchRemote.apply(this, arguments);
                 attachRemoteStateSeqWatcher();
                 enforceRemoteVersionDisplay();
-                refreshRemoteQrButtonUI();
+                ensureRemoteFinalRegiePanel();
+                refreshRemoteTopButtonsUI();
                 return res;
             };
         }
@@ -2983,24 +3398,35 @@
                     };
                 }
                 var res = origUpdatePlayerZone.call(this, b);
-                refreshRemoteQrButtonUI();
+                refreshRemoteTopButtonsUI();
                 return res;
             };
         }
 
-        if (typeof window.relaunchPodium === 'function') {
-            var origRelaunchPodium = window.relaunchPodium;
-            window.relaunchPodium = function() {
-                if (typeof roomRef !== 'undefined' && roomRef) {
-                    roomRef.child('screenControl').update({
-                        podiumView: 'podium',
-                        relaunchSeq: Date.now(),
-                        updatedAt: firebase.database.ServerValue.TIMESTAMP
-                    }).catch(function() {});
-                }
-                return origRelaunchPodium.apply(this, arguments);
-            };
-        }
+        // Relancer Podium + Confettis depuis la Régie Finale Remote
+        window.relaunchPodium = function() {
+            if (typeof roomRef === 'undefined' || !roomRef) return;
+            var nowSeq = Date.now();
+            remotePodiumView = 'podium';
+            refreshRemoteFinalRegieUI();
+
+            roomRef.child('screenControl').update({
+                podiumView: 'podium',
+                qrZoomed: false,
+                relaunchSeq: nowSeq,
+                updatedAt: firebase.database.ServerValue.TIMESTAMP
+            }).catch(function() {});
+
+            if (typeof window.logEvent === 'function') {
+                window.logEvent('SYSTEM', "Relance animation Podium & Confettis");
+            }
+
+            var lbl = document.getElementById('rfrc-relaunch-lbl');
+            if (lbl) {
+                lbl.innerText = 'ENVOYÉ !';
+                setTimeout(function() { lbl.innerText = 'RELANCER'; }, 1200);
+            }
+        };
 
         window.openBuzzers = function() {
             if (typeof roomRef === 'undefined' || !roomRef) return;
@@ -3232,7 +3658,160 @@
         };
 
         attachRemoteStateSeqWatcher();
-        refreshRemoteQrButtonUI();
+        ensureRemoteFinalRegiePanel();
+        refreshRemoteTopButtonsUI();
+    }
+
+    // ========================================================================
+    // VOLET 4 — BOUCLIER ÉCRAN GÉANT SCORES : ANTI-DISPARITION PODIUM (v1.198)
+    // ========================================================================
+    function initScoresNetGuard() {
+        var scoresEndShieldUntil = 0;
+        var lastKnownScoresStatus = "";
+        var syncingFromFirebase = false;
+        var watchedScoresRoom = "";
+
+        function getActiveScoresRoomId() {
+            if (typeof roomID !== 'undefined' && roomID) return String(roomID);
+            try {
+                return (new URLSearchParams(window.location.search || '')).get('room') || '';
+            } catch (e) {
+                return '';
+            }
+        }
+
+        function attachScoresEndGameShield() {
+            var rId = getActiveScoresRoomId();
+            if (!rId || watchedScoresRoom === rId || typeof db === 'undefined' || !db) return;
+            watchedScoresRoom = rId;
+
+            var initialGs = true;
+            db.ref('rooms/' + rId + '/gameState').on('value', function(snap) {
+                var val = snap.val();
+                var st = (val && val.status) ? val.status : 'waiting';
+                if (!initialGs && st === 'endGame' && lastKnownScoresStatus !== 'endGame') {
+                    // Bouclier 2,5s au déclenchement de Fin de partie : bloque tout résidu 'leaderboard' de screenControl !
+                    scoresEndShieldUntil = Date.now() + 2500;
+                } else if (initialGs && st === 'endGame') {
+                    // Si l'écran géant est rechargé (F5) après la fin de partie, respecte l'état exact de screenControl/podiumView !
+                    db.ref('rooms/' + rId + '/screenControl/podiumView').once('value').then(function(pvSnap) {
+                        if (pvSnap.val() === 'podium') {
+                            syncingFromFirebase = true;
+                            try {
+                                if (typeof window.showPodium === 'function') window.showPodium();
+                            } finally {
+                                syncingFromFirebase = false;
+                            }
+                        }
+                    }).catch(function() {});
+                }
+                lastKnownScoresStatus = st;
+                initialGs = false;
+            });
+
+            // Double écouteur direct pour garantir à 100 % la bascule Podium <-> Scores depuis la Remote même à l'ouverture
+            var lastRelaunchSeen = 0;
+            var firstSc = true;
+            db.ref('rooms/' + rId + '/screenControl').on('value', function(snap) {
+                var sc = snap.val();
+                if (!sc) {
+                    firstSc = false;
+                    return;
+                }
+                var endActive = (typeof isGameFinished !== 'undefined' && isGameFinished === true) ||
+                                (typeof currentGameState !== 'undefined' && currentGameState === 'endGame') ||
+                                (lastKnownScoresStatus === 'endGame');
+
+                if (firstSc) {
+                    if (sc.relaunchSeq) lastRelaunchSeen = sc.relaunchSeq;
+                    firstSc = false;
+                    if (!endActive) return;
+                }
+                if (!endActive) return;
+
+                syncingFromFirebase = true;
+                try {
+                    if (sc.relaunchSeq && sc.relaunchSeq !== lastRelaunchSeen) {
+                        lastRelaunchSeen = sc.relaunchSeq;
+                        scoresEndShieldUntil = Date.now() + 1800;
+                        if (typeof window.relaunchPodiumAnimation === 'function') {
+                            window.relaunchPodiumAnimation();
+                        } else if (typeof window.showPodium === 'function') {
+                            window.showPodium();
+                        }
+                    } else if (sc.podiumView === 'podium') {
+                        var podEl = document.getElementById('podium-screen');
+                        if (!podEl || podEl.style.display !== 'flex') {
+                            if (typeof window.showPodium === 'function') window.showPodium();
+                        }
+                    } else if (sc.podiumView === 'leaderboard') {
+                        if (Date.now() < scoresEndShieldUntil) {
+                            return;
+                        }
+                        var podEl2 = document.getElementById('podium-screen');
+                        if (podEl2 && podEl2.style.display === 'flex') {
+                            if (typeof window.showLeaderboard === 'function') window.showLeaderboard();
+                        }
+                    }
+                } finally {
+                    syncingFromFirebase = false;
+                }
+            });
+        }
+
+        function wrapScoresViewFunctions() {
+            // Bloque aussi __orig_showLeaderboard utilisée en interne par patch-scores.js pendant les 2,5s du lancement Podium !
+            if (typeof window.__orig_showLeaderboard === 'function' && !window.__netGuardWrappedOrigLb) {
+                window.__netGuardWrappedOrigLb = true;
+                var prevOrigLb = window.__orig_showLeaderboard;
+                window.__orig_showLeaderboard = function() {
+                    if (Date.now() < scoresEndShieldUntil && lastKnownScoresStatus === 'endGame') {
+                        return;
+                    }
+                    return prevOrigLb.apply(this, arguments);
+                };
+            }
+
+            if (typeof window.showLeaderboard === 'function' && !window.__netGuardWrappedLb) {
+                window.__netGuardWrappedLb = true;
+                var prevShowLb = window.showLeaderboard;
+                window.showLeaderboard = function() {
+                    if (syncingFromFirebase && Date.now() < scoresEndShieldUntil && lastKnownScoresStatus === 'endGame') {
+                        return;
+                    }
+                    // Si le MJ clique manuellement à la souris sur "Voir le classement complet" sur l'écran géant, synchronise Firebase + Remote !
+                    if (!syncingFromFirebase && lastKnownScoresStatus === 'endGame') {
+                        scoresEndShieldUntil = 0;
+                        var rId = getActiveScoresRoomId();
+                        if (rId && typeof db !== 'undefined' && db) {
+                            try { db.ref('rooms/' + rId + '/screenControl').update({ podiumView: 'leaderboard', updatedAt: Date.now() }); } catch (e) {}
+                        }
+                    }
+                    return prevShowLb.apply(this, arguments);
+                };
+            }
+
+            if (typeof window.showPodium === 'function' && !window.__netGuardWrappedPod) {
+                window.__netGuardWrappedPod = true;
+                var prevShowPod = window.showPodium;
+                window.showPodium = function() {
+                    if (!syncingFromFirebase && lastKnownScoresStatus === 'endGame') {
+                        var rId = getActiveScoresRoomId();
+                        if (rId && typeof db !== 'undefined' && db) {
+                            try { db.ref('rooms/' + rId + '/screenControl').update({ podiumView: 'podium', qrZoomed: false, updatedAt: Date.now() }); } catch (e) {}
+                        }
+                    }
+                    return prevShowPod.apply(this, arguments);
+                };
+            }
+        }
+
+        attachScoresEndGameShield();
+        wrapScoresViewFunctions();
+        setTimeout(function() {
+            attachScoresEndGameShield();
+            wrapScoresViewFunctions();
+        }, 350);
     }
 
     // ========================================================================
@@ -3245,6 +3824,8 @@
             initMjNetGuard();
         } else if (document.getElementById('screen-remote') && document.getElementById('zone-controls')) {
             initRemoteNetGuard();
+        } else if (document.getElementById('giant-buzzer-wrapper') && document.getElementById('podium-screen')) {
+            initScoresNetGuard();
         }
     }
 
