@@ -7,10 +7,10 @@ const APP_CONFIG = {
   SOUND_APPLAUSE: "https://static.wixstatic.com/mp3/eda9e4_a38a05892581432e9304fa03888211e3.mp3",
 
   VERSIONS: {
-    CLIENT: "1.327",
-    APP: "1.326",
-    REMOTE: "1.172",
-    SCORES: "1.200",
+    CLIENT: "1.328",
+    APP: "1.327",
+    REMOTE: "1.173",
+    SCORES: "1.201",
     GUIDE: "1.033"
   }
 };
@@ -131,3 +131,4 @@ const APP_CONFIG = {
     }
   }, false);
 })();
+
