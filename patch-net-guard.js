@@ -1,7 +1,7 @@
 /* ============================================================================
- * BOUCLIER RÉSEAU ANTI-SATURATION + RÉPERTOIRE PHOTO ÉPHÉMÈRE + RÉACTIVITÉ 0 MS
+ * BOUCLIER RÉSEAU + PHOTO ÉPHÉMÈRE + RÉACTIVITÉ 0 MS + VISUEL TOUR LIVE (TV & REMOTE)
  * Fichier : patch-net-guard.js
- * Versions : Client v1.327 | Console MJ v1.326 | Remote v1.171 | Scores v1.199
+ * Versions : Client v1.327 | Console MJ v1.326 | Remote v1.172 | Scores v1.200
  *
  * 1. RÉPERTOIRE PHOTO ÉPHÉMÈRE PAR SALLE (`roomPlayerAvatars/{roomID}/{uid}`) :
  *    - Stocke les selfies Base64 des joueurs hors de `rooms/{roomID}/players`,
@@ -9,23 +9,23 @@
  *      réduit de ~1,8 Mo à ~4 Ko : zéro re-téléchargement photo sur micro-coupure Wi-Fi !).
  *    - Compression optimisée des selfies joueurs (180 px, JPEG 0.68 -> ~8 à 10 Ko),
  *      tout en gardant 300 px / 0.72 pour les photos & logos d'équipes.
- *    - Les téléphones des joueurs ne téléchargent JAMAIS `roomPlayerAvatars` des
- *      autres joueurs ; ils conservent uniquement leur propre photo en localStorage
- *      et la republient automatiquement dans `roomPlayerAvatars` en cas de retour.
  *    - Purge intégrale automatique de `roomPlayerAvatars/{roomID}` dès la Fin de
- *      Partie (Podium) et à la suppression de salle (avec cache RAM conservé sur
- *      l'Écran Géant / Console MJ / Remote pendant l'affichage du Podium final),
- *      tandis que les photos et blasons d'équipes (`teams` + `library`) sont conservés.
- * 2. RÉACTIVITÉ INSTANTANÉE 0 MS (MJ v1.326 + Remote v1.171) :
+ *      Partie (Podium) et à la suppression de salle (cache RAM conservé pour le Podium).
+ * 2. RÉACTIVITÉ INSTANTANÉE 0 MS (MJ v1.326 + Remote v1.172) :
  *    - Après `+3 (Terminé)` / `+1 (Terminé)`, le joueur RESTE affiché sur la Remote
  *      pour permettre d'ajuster ses bonus tant qu'on n'ouvre pas le tour suivant.
  *    - Au clic sur `🔊 OUVRIR BUZZERS`, `❌ ERREUR`, `+1 (On continue)` ou `🔄 RESET`,
- *      vidage optimiste local immédiat (0 ms) sur la Remote + cache temps réel de
- *      `settings` (zéro `.once('value')` préalable sur le Wi-Fi !).
- *    - Arbitre Web Worker 280 ms tranchant directement en mémoire vive locale
- *      (`liveBuzzAttemptsCache`, zéro `.once('value')` réseau) et publiant le
- *      gagnant en une seule écriture atomique `rRef.update(...)`.
- * 3. BOUCLIER JOUEURS, HÉRITAGE D'ÉTAT ÉQUIPE, TRI INTELLIGENT MJ & PODIUM REMOTE 1S.
+ *      vidage optimiste local immédiat (0 ms) + cache `settings` (0 `.once('value')`).
+ *    - Arbitre Web Worker 260 ms en mémoire vive locale (0 `.once('value')` réseau).
+ * 3. VISUEL D'ÉTAT DU TOUR & ÉQUIPES EN LICE (Écran Géant v1.200 & Remote v1.172) :
+ *    - Terminologie 100 % polyvalente Quiz & Blind Test (zéro terme musical).
+ *    - Écran Géant : bandeau supérieur dynamique (`⏸️ EN ATTENTE DU PROCHAIN TOUR` /
+ *      `🟢 BUZZERS OUVERTS — X / Y ÉQUIPES EN LICE` / `⛔ PLUS PERSONNE EN LICE (0 RESTANT)`)
+ *      + surbrillance verte des équipes/joueurs en lice et rouge/orange des bloqués
+ *      pendant un tour actif, avec retour automatique au style normal dès la fin du tour.
+ *    - Remote Animateur : affichage « zéro place perdue » dans `#zone-player` quand
+ *      les buzzers sont ouverts (pastilles vertes des équipes/joueurs en lice + rouges
+ *      des bloqués) et compteur compact sur le bouton `✅ BUZZERS OUVERTS (X/Y)`.
  * ============================================================================ */
 (function() {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -51,6 +51,15 @@
     return typeof val === 'string' && val.length > 160 && val.indexOf('data:image/') === 0;
   }
 
+  function escapeHtmlSafe(str) {
+    return String(str === undefined || str === null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   function naturalCompare(a, b) {
     var sA = String(a || '').trim();
     var sB = String(b || '').trim();
@@ -60,6 +69,167 @@
       var lA = sA.toLowerCase(), lB = sB.toLowerCase();
       return lA < lB ? -1 : (lA > lB ? 1 : 0);
     }
+  }
+
+  // Calcul universel de l'état « En lice / Bloqués » d'un tour (partagé entre Écran Géant & Remote)
+  function computeLiveRoundEligibilitySnapshot(playersMap, teamsMap, blockedPlayersMap, blockedTeamsMap, unblockedUidsMap, settingsObj) {
+    var pMap = playersMap || {};
+    var tMap = teamsMap || {};
+    var blkP = blockedPlayersMap || {};
+    var blkT = blockedTeamsMap || {};
+    var unblkU = unblockedUidsMap || {};
+    var sObj = settingsObj || {};
+    var gMode = sObj.gameMode || 'mixed';
+    var tLock = (sObj.teamLock === 'team') ? 'team' : 'individual';
+
+    function isPlayerBlk(uid, p) {
+      var pName = (p && p.name) ? String(p.name) : '';
+      var effT = (gMode !== 'solo_only' && p && p.teamName && p.teamName !== 'Solo') ? String(p.teamName) : 'Solo';
+      if (uid && blkP['__uid__' + uid] === true) return true;
+      if (pName && blkP[pName] === true) return true;
+      if (effT !== 'Solo' && blkT[effT] === true) {
+        if (uid && unblkU[uid] === true) return false;
+        return true;
+      }
+      return false;
+    }
+
+    var playerStatusByUid = {};
+    var teamStatsByKey = {};
+    var freeSoloNames = [];
+    var blockedSoloNames = [];
+    var totalActiveSolos = 0, freeActiveSolos = 0, blockedActiveSolos = 0;
+    var totalActiveTeamPlayers = 0, freeActiveTeamPlayers = 0, blockedActiveTeamPlayers = 0;
+
+    Object.keys(pMap).forEach(function(uid) {
+      var p = pMap[uid];
+      if (!p || !p.name || p.name === 'undefined' || String(p.name).trim() === '') return;
+      if (p.banned === true || p.waitlisted === true || p.active === false) return;
+
+      var hasValidTeam = (gMode !== 'solo_only' && p.teamName && p.teamName !== 'Solo' && (!tMap[p.teamName] || (tMap[p.teamName].banned !== true && tMap[p.teamName].active !== false)));
+      var effTeam = hasValidTeam ? String(p.teamName) : 'Solo';
+      var blk = isPlayerBlk(uid, p);
+      playerStatusByUid[uid] = { blocked: blk, teamName: effTeam, name: p.name };
+
+      if (effTeam === 'Solo') {
+        totalActiveSolos++;
+        if (blk) {
+          blockedActiveSolos++;
+          blockedSoloNames.push(p.name);
+        } else {
+          freeActiveSolos++;
+          freeSoloNames.push(p.name);
+        }
+      } else {
+        if (!teamStatsByKey[effTeam]) {
+          teamStatsByKey[effTeam] = { activeCount: 0, blockedCount: 0, freeCount: 0, isFullyBlocked: false, isPartiallyBlocked: false };
+        }
+        teamStatsByKey[effTeam].activeCount++;
+        totalActiveTeamPlayers++;
+        if (blk) {
+          teamStatsByKey[effTeam].blockedCount++;
+          blockedActiveTeamPlayers++;
+        } else {
+          teamStatsByKey[effTeam].freeCount++;
+          freeActiveTeamPlayers++;
+        }
+      }
+    });
+
+    var freeTeamNames = [];
+    var partialTeamItems = [];
+    var blockedTeamNames = [];
+    var activeTeamKeys = Object.keys(teamStatsByKey).sort(naturalCompare);
+    var totalActiveTeams = activeTeamKeys.length;
+    var freeTeamsCount = 0;
+    var anyTeamBlockOrPartial = false;
+
+    activeTeamKeys.forEach(function(tKey) {
+      var st = teamStatsByKey[tKey];
+      st.isFullyBlocked = (st.activeCount > 0 && st.blockedCount >= st.activeCount);
+      st.isPartiallyBlocked = (!st.isFullyBlocked && st.blockedCount > 0 && st.activeCount > 0);
+      if (st.isFullyBlocked) {
+        blockedTeamNames.push(tKey);
+        anyTeamBlockOrPartial = true;
+      } else {
+        freeTeamsCount++;
+        if (st.isPartiallyBlocked) {
+          partialTeamItems.push({ name: tKey, free: st.freeCount, total: st.activeCount });
+          anyTeamBlockOrPartial = true;
+        } else {
+          freeTeamNames.push(tKey);
+        }
+      }
+    });
+
+    freeSoloNames.sort(naturalCompare);
+    blockedSoloNames.sort(naturalCompare);
+
+    var anyBlockAtAll = (blockedActiveSolos > 0) || (blockedActiveTeamPlayers > 0) || anyTeamBlockOrPartial;
+    var totalContestants = 0;
+    var freeContestants = 0;
+    var countTextLong = '';
+    var countTextCompact = '';
+
+    if (gMode === 'solo_only') {
+      totalContestants = totalActiveSolos;
+      freeContestants = freeActiveSolos;
+      countTextLong = freeActiveSolos + ' / ' + totalActiveSolos + ' JOUEUR' + (totalActiveSolos > 1 ? 'S' : '') + ' EN LICE';
+      countTextCompact = freeActiveSolos + '/' + totalActiveSolos;
+    } else if (gMode === 'team_only') {
+      totalContestants = totalActiveTeams;
+      freeContestants = freeTeamsCount;
+      if (tLock === 'individual' && freeTeamsCount > 0 && blockedActiveTeamPlayers > 0) {
+        countTextLong = freeTeamsCount + ' / ' + totalActiveTeams + ' ÉQ. (' + freeActiveTeamPlayers + '/' + totalActiveTeamPlayers + ' JOUEURS) EN LICE';
+      } else {
+        countTextLong = freeTeamsCount + ' / ' + totalActiveTeams + ' ÉQUIPE' + (totalActiveTeams > 1 ? 'S' : '') + ' EN LICE';
+      }
+      countTextCompact = freeTeamsCount + '/' + totalActiveTeams;
+    } else {
+      totalContestants = totalActiveTeams + totalActiveSolos;
+      freeContestants = freeTeamsCount + freeActiveSolos;
+      if (totalActiveTeams > 0 && totalActiveSolos === 0) {
+        if (tLock === 'individual' && freeTeamsCount > 0 && blockedActiveTeamPlayers > 0) {
+          countTextLong = freeTeamsCount + ' / ' + totalActiveTeams + ' ÉQ. (' + freeActiveTeamPlayers + '/' + totalActiveTeamPlayers + ' JOUEURS) EN LICE';
+        } else {
+          countTextLong = freeTeamsCount + ' / ' + totalActiveTeams + ' ÉQUIPE' + (totalActiveTeams > 1 ? 'S' : '') + ' EN LICE';
+        }
+        countTextCompact = freeTeamsCount + '/' + totalActiveTeams;
+      } else if (totalActiveSolos > 0 && totalActiveTeams === 0) {
+        countTextLong = freeActiveSolos + ' / ' + totalActiveSolos + ' JOUEUR' + (totalActiveSolos > 1 ? 'S' : '') + ' EN LICE';
+        countTextCompact = freeActiveSolos + '/' + totalActiveSolos;
+      } else {
+        var parts = [];
+        if (totalActiveTeams > 0) parts.push(freeTeamsCount + '/' + totalActiveTeams + ' ÉQ.');
+        if (totalActiveSolos > 0) parts.push(freeActiveSolos + '/' + totalActiveSolos + ' SOLO' + (totalActiveSolos > 1 ? 'S' : ''));
+        countTextLong = parts.join(' • ') + ' EN LICE';
+        countTextCompact = freeContestants + '/' + totalContestants;
+      }
+    }
+
+    var zeroLeft = (totalContestants > 0 && freeContestants === 0);
+
+    return {
+      gameMode: gMode,
+      teamLock: tLock,
+      totalContestants: totalContestants,
+      freeContestants: freeContestants,
+      totalActiveTeams: totalActiveTeams,
+      freeTeamsCount: freeTeamsCount,
+      totalActiveSolos: totalActiveSolos,
+      freeActiveSolos: freeActiveSolos,
+      anyBlockAtAll: anyBlockAtAll,
+      zeroLeft: zeroLeft,
+      countTextLong: countTextLong,
+      countTextCompact: countTextCompact,
+      playerStatusByUid: playerStatusByUid,
+      teamStatsByKey: teamStatsByKey,
+      freeTeamNames: freeTeamNames,
+      partialTeamItems: partialTeamItems,
+      blockedTeamNames: blockedTeamNames,
+      freeSoloNames: freeSoloNames,
+      blockedSoloNames: blockedSoloNames
+    };
   }
 
   // Purge complète du répertoire photo éphémère de la salle + nettoyage d'éventuels anciens avatars Base64 résiduels dans players
@@ -131,7 +301,7 @@
       var vSpan = document.getElementById('display-client-version');
       if (vDisp && parseVerNum(vDisp.innerText) < targetNum) {
         vDisp.innerText = 'v' + targetRaw;
-        document.title = "Presta'Puce - Blind Test (v" + targetRaw + ")";
+        document.title = "Presta'Puce - Buzzer Live (v" + targetRaw + ")";
       }
       if (vSpan && parseVerNum(vSpan.innerText) < targetNum) {
         vSpan.innerText = targetRaw;
@@ -260,7 +430,6 @@
           lastUploadedEphemeralKey = "";
         });
       } else if (avStr && typeof avStr === 'string') {
-        // Si le joueur repasse d'un selfie à un émoji ou une URL légère (hors Photo obligatoire), nettoie l'ancien selfie éphémère
         if (lastUploadedEphemeralKey === cacheKey && lastUploadedEphemeralData) {
           lastUploadedEphemeralData = "";
           db.ref(EPHEMERAL_AVATARS_NODE + '/' + rId + '/' + uid).remove().catch(function() {});
@@ -268,8 +437,6 @@
       }
     }
 
-    // Intercepteur global au niveau du SDK Firebase côté Joueur :
-    // Empêche 100 % des écritures d'images Base64 (`avatar` et `teamIcon`) d'entrer dans `rooms/{roomID}/players` !
     function installPlayerFirebaseSlimInterceptor() {
       if (typeof firebase === 'undefined' || !firebase.database || !firebase.database.Reference) return;
       var RefProto = firebase.database.Reference.prototype;
@@ -285,7 +452,7 @@
           var idx = fullUrl.indexOf('/rooms/');
           if (idx === -1) return null;
           var sub = decodeURIComponent(fullUrl.slice(idx + '/rooms/'.length)).replace(/\/+$/, '');
-          return sub; // ex: "20261211566", "20261211566/players/u_123", "20261211566/players/u_123/avatar"
+          return sub;
         } catch (e) {
           return null;
         }
@@ -379,7 +546,6 @@
     }
     installPlayerFirebaseSlimInterceptor();
 
-    // Garantit la restauration locale de la photo du joueur s'il revient dans la salle (puisque players/{uid}/avatar est désormais vide "")
     function ensureLocalPlayerAvatarRestoredAndSynced(forceUpload) {
       try {
         var rId = (typeof roomID !== 'undefined' && roomID) ? String(roomID) : "";
@@ -679,7 +845,6 @@
               if (restored) player.avatar = restored;
             }
           }
-          // Récupère le blason d'équipe directement depuis `teams/{newT}/icon` si `teamIcon` a été allégé dans `players`
           if (newT !== 'Solo' && typeof player !== 'undefined' && player && (!player.teamIcon || player.teamIcon === "")) {
             rRef.child('teams/' + newT + '/icon').once('value').then(function(icSnap) {
               var ic = icSnap.val();
@@ -701,7 +866,6 @@
       }
     }
 
-    // Blason mis à jour par le Capitaine : on garde `player.teamIcon` localement sans réinjecter 35 Ko dans `players/{uid}/teamIcon`
     function applyImmediatePendingBuzzUI() {
       var c = document.getElementById('btn-buzz');
       var l = document.getElementById('label');
@@ -879,8 +1043,6 @@
         }
       }
 
-      // Envoie UNIQUEMENT le paquet buzzAttempts (~110 octets) au moment critique du clic !
-      // (L'arbitre MJ auto-réveille déjà tout joueur éventuellement grisé sans doubler les écritures du téléphone)
       try {
         rRef.child('buzzAttempts/' + uid).set(payload).catch(function() {
           releaseLocalBuzzLock();
@@ -927,8 +1089,6 @@
 
     ensurePlayerNetWatchers(false);
   }
-
-  // Corrigé syntaxique (évite toute variable inutilisée)
 
   // ========================================================================
   // VOLET 2 — CONSOLE MJ : PHOTO ÉPHÉMÈRE + ARBITRE RAM 0 MS + TRI (v1.326)
@@ -1069,7 +1229,6 @@
       mjAvatarsAddCb = mjAvatarsChgCb = mjAvatarsRemCb = null;
     }
 
-    // Hydrate en mémoire vive `allPlayersData[uid].avatar` depuis `roomPlayerAvatars/{roomID}` (et auto-migre tout ancien selfie lourd trouvé dans `players`)
     function applyMjCachedAvatarsToMemory(rId, allowAutoMigrate) {
       if (window.isSandboxMode) return;
       var pMap = (typeof allPlayersData !== 'undefined' && allPlayersData) ? allPlayersData : {};
@@ -1079,7 +1238,6 @@
       Object.keys(pMap).forEach(function(uid) {
         var p = pMap[uid];
         if (!p) return;
-        // Migration transparente si un téléphone non rafraîchi ou un vieux bot a écrit un Base64 dans players/{uid}/avatar
         if (allowAutoMigrate && rId && isSafeFbKey(rId) && isSafeFbKey(uid)) {
           if (isHeavyDataImage(p.avatar) && !migratedLegacyAvatarsForUid[uid]) {
             migratedLegacyAvatarsForUid[uid] = true;
@@ -1104,7 +1262,6 @@
         roomRef.child('players').update(legacyClean).catch(function() {});
       }
 
-      // Met aussi à jour l'avatar dans l'encart #player-box si le joueur qui a la main vient d'arriver
       if (typeof currentBuzzerId !== 'undefined' && currentBuzzerId && pMap[currentBuzzerId]) {
         var curAv = pMap[currentBuzzerId].avatar;
         var avEl = document.getElementById('p-avatar');
@@ -1143,7 +1300,6 @@
       mjAvatarsChgCb = mjAvatarsRef.on('child_changed', onAvatarSnap);
       mjAvatarsRemCb = mjAvatarsRef.on('child_removed', function(snap) {
         if (window.isSandboxMode) return;
-        // En Fin de Partie, on garde le cache RAM local tant que la Console MJ reste ouverte sur la salle !
         if (liveStatus === 'endGame' || liveStatus === 'closing') return;
         var uid = snap.key;
         if (uid && mjEphemeralAvatarsCache[uid]) {
@@ -2063,7 +2219,6 @@
       };
     }
 
-    // Quand le MJ modifie ou censure l'avatar d'un joueur : ne stocke pas de Base64 dans players, mais met à jour ou purge roomPlayerAvatars !
     if (typeof window.savePlayerEdit === 'function') {
       var origMjSavePlayerEdit = window.savePlayerEdit;
       window.savePlayerEdit = function() {
@@ -2092,7 +2247,6 @@
       window.deletePlayerDefinitive = function(u, n) {
         var res = origDelPlayerDef.apply(this, arguments);
         if (!window.isSandboxMode && u && boundRoomId && isSafeFbKey(boundRoomId) && isSafeFbKey(u) && typeof db !== 'undefined' && db) {
-          // Surveille la suppression effective du joueur pour purger sa photo éphémère
           setTimeout(function() {
             if (typeof roomRef !== 'undefined' && roomRef) {
               roomRef.child('players/' + u).once('value').then(function(sn) {
@@ -2170,7 +2324,6 @@
       };
     }
 
-    // --- A. Pont mémoire 28s sur p.lastSeen ---
     function syncProtectedLastSeenInMemory() {
       try {
         if (window.isSandboxMode) return;
@@ -2221,7 +2374,6 @@
       rawSetInterval(syncProtectedLastSeenInMemory, 1500);
     }
 
-    // --- B. Succession Capitaine Anti-Yo-Yo ---
     function executeImmediateCaptainCrown(teamName) {
       if (window.isSandboxMode) return;
       if (typeof roomRef === 'undefined' || !roomRef || typeof allPlayersData === 'undefined' || !allPlayersData) return;
@@ -2325,7 +2477,6 @@
       };
     }
 
-    // --- C. Arbitre Blindé buzzAttempts EN MÉMOIRE VIVE (0 `.once('value')` réseau !) ---
     function isAttemptEligibleForCurrentRound(attKey, att, expectedSeq, openedAtTs) {
       if (!att || typeof att !== 'object') return { valid: false, stale: true };
       var uid = att.id || attKey;
@@ -2403,7 +2554,6 @@
       var pBox = document.getElementById('player-box');
       if (pBox) pBox.style.display = 'none';
       if (rId) {
-        // Purge automatique du répertoire photo éphémère dès la Fin de Partie (même si lancée depuis la Remote) !
         purgeEphemeralRoomAvatarsInFirebase(rId, (typeof allPlayersData !== 'undefined') ? allPlayersData : null);
         if (typeof db !== 'undefined' && db) {
           try {
@@ -2448,7 +2598,6 @@
           liveOpenedAt = val.openedAt;
         }
 
-        // Quand la Remote ouvre ou réouvre les buzzers, on efface immédiatement le gagnant précédent côté Console MJ !
         if (st === 'ready') {
           try { currentPlayer = null; currentBuzzerId = null; } catch (e) {}
           var pBoxReady = document.getElementById('player-box');
@@ -2525,7 +2674,6 @@
           return;
         }
 
-        // Ne bloque plus sur un `currentPlayer` fantôme resté après `+3 (Terminé)` !
         var hasValidCandidate = false;
         var staleUpdates = {};
         var hasStale = false;
@@ -2555,8 +2703,6 @@
         var roundSeq = liveOpenSeq;
         var roundOpenedAt = liveOpenedAt;
 
-        // N'écrit plus un état intermédiaire `processing` sur Firebase (qui saturait les 40 téléphones sur Wi-Fi lent) :
-        // garde `liveStatus = 'processing'` localement pendant les 260 ms du Worker, puis envoie 1 SEUL paquet atomique !
         liveStatus = 'processing';
 
         scheduleUnthrottledArb(mySession, ARB_WINDOW_MS, function() {
@@ -2585,7 +2731,6 @@
             var reac = (typeof att.reactionMs === 'number' && att.reactionMs >= 0) ? att.reactionMs : Infinity;
             var ts = (typeof att.clientTs === 'number') ? att.clientTs : ((typeof att.timestamp === 'number') ? att.timestamp : Infinity);
 
-            // Priorité équitable au vrai temps de réaction humain (reactionMs), puis horodatage serveur calibré (clientTs / timestamp)
             var isFaster = false;
             if (reac !== Infinity && bestReaction !== Infinity) {
               isFaster = (reac < bestReaction) || (reac === bestReaction && ts < bestTs);
@@ -2621,7 +2766,6 @@
               teamName: (bestWinner.teamName && bestWinner.teamName !== 'Solo') ? bestWinner.teamName : (liveLastBuzzedTeam || 'Solo'),
               at: firebase.database.ServerValue.TIMESTAMP
             };
-            // UNE SEULE écriture atomique groupée (gameState + buzzers + lastBuzzer + purge buzzAttempts) !
             rRef.update({
               'gameState': {
                 status: 'taken',
@@ -2668,7 +2812,6 @@
       };
     }
 
-    // --- D. PODIUM ATOMIQUE DEPUIS LA CONSOLE MJ + PURGE PHOTOS JOUEURS ---
     if (typeof window.triggerEndGame === 'function') {
       var origTriggerEndGame = window.triggerEndGame;
       window.triggerEndGame = function() {
@@ -2716,7 +2859,6 @@
       };
     }
 
-    // --- E. Surcharge atomique INSTANTANÉE (0 `.once('value')` sur settings !) ---
     if (typeof window.openNextQuestion === 'function') {
       var origOpenNextQuestion = window.openNextQuestion;
       window.openNextQuestion = function() {
@@ -2875,7 +3017,6 @@
         var pName = pObj.name || currentPlayer.name || currentPlayer.pseudo;
         var pTeam = pObj.teamName || currentPlayer.teamName || "Solo";
 
-        // Utilise window.roomSettings en mémoire vive (0 aller-retour `.once('value')` !)
         var sVal = (typeof window.roomSettings !== 'undefined' && window.roomSettings) ? window.roomSettings : {};
         var seq = generateNextOpenSeq();
         liveStatus = 'ready';
@@ -2906,7 +3047,7 @@
         if (isTeamLock && isSafeFbKey(pTeam)) {
           liveBlockedTeams[pTeam] = true;
           if (typeof window.logEvent === 'function') {
-            window.logEvent('PUNISH', "Erreur : L'équipe entière " + pTeam + " est bloquée");
+            window.logEvent('PUNISH', "Erreur : L'équipe entière " + pTeam + " est bloquée pour la suite du tour");
           }
           updates['blockedTeams/' + pTeam] = true;
           Object.keys(pMap).forEach(function(k) {
@@ -2918,7 +3059,7 @@
           });
         } else {
           if (typeof window.logEvent === 'function') {
-            window.logEvent('PUNISH', "Erreur : " + pName + " bloqué(e) en individuel");
+            window.logEvent('PUNISH', "Erreur : " + pName + " bloqué(e) en individuel pour la suite du tour");
           }
         }
 
@@ -2958,7 +3099,6 @@
         var pName = pObj.name || currentPlayer.name || currentPlayer.pseudo;
         var pTeam = pObj.teamName || currentPlayer.teamName || "Solo";
 
-        // Priorité absolue à la réouverture / clôture du tour sur Firebase AVANT les stats CRM secondaires !
         if (m === 'finish') {
           liveOpenSeq = 0;
           liveStatus = 'waiting';
@@ -2968,8 +3108,6 @@
           try { currentBlocked = {}; } catch (e) {}
           var pBoxFin = document.getElementById('player-box');
           if (pBoxFin) pBoxFin.style.display = 'none';
-          // CONSIGNE CÉDRIK : Sur `+3 / +1 (Terminé)`, on NE touche PAS à `buzzers` pour que le joueur
-          // reste affiché sur la Remote Animateur (ajustement bonus) jusqu'au clic sur `Ouvrir Buzzers` !
           roomRef.update({
             'buzzAttempts': null,
             'blockedPlayers': null,
@@ -3011,7 +3149,7 @@
           if (isTeamLock && isSafeFbKey(pTeam)) {
             liveBlockedTeams[pTeam] = true;
             if (typeof window.logEvent === 'function') {
-              window.logEvent('SYSTEM', "+" + pts + " (On continue) : L'équipe entière " + pTeam + " est bloquée pour la suite du titre");
+              window.logEvent('SYSTEM', "+" + pts + " (On continue) : L'équipe entière " + pTeam + " est bloquée pour la suite du tour");
             }
             updates['blockedTeams/' + pTeam] = true;
             Object.keys(pMap).forEach(function(k) {
@@ -3023,7 +3161,7 @@
             });
           } else {
             if (typeof window.logEvent === 'function') {
-              window.logEvent('SYSTEM', "+" + pts + " (On continue) : " + pName + " bloqué(e) en individuel pour la suite du titre");
+              window.logEvent('SYSTEM', "+" + pts + " (On continue) : " + pName + " bloqué(e) en individuel pour la suite du tour");
             }
           }
 
@@ -3052,7 +3190,6 @@
       };
     }
 
-    // --- F. Menus Contextuels & Actions de Modération ---
     if (typeof window.openPlayerMenu === 'function') {
       var origOpenPlayerMenu = window.openPlayerMenu;
       window.openPlayerMenu = function(e, uid) {
@@ -3274,7 +3411,6 @@
           return origTogglePlayerTeam.apply(this, arguments);
         }
 
-        // Ne copie plus le blason Base64 de 35 Ko dans `players/{u}/teamIcon` (le blason est déjà dans `teams/{newTeam}/icon`)
         if (typeof roomRef !== 'undefined' && roomRef && u) {
           var teamHasCap = false;
           if (newTeam !== "Solo") {
@@ -3312,7 +3448,6 @@
     if (typeof window.expelTeamMember === 'function') {
       var origExpelTeamMember = window.expelTeamMember;
       window.expelTeamMember = function(uid, name, avatar, teamName) {
-        // N'envoie pas un selfie Base64 lourd dans la blacklist si l'avatar est une photo (évite de regonfler `teams`)
         var slimAv = isHeavyDataImage(avatar) ? "👤" : (avatar || "👤");
         var res = origExpelTeamMember.call(this, uid, name, slimAv, teamName);
         if (!window.isSandboxMode && typeof roomRef !== 'undefined' && roomRef && uid && name && isSafeFbKey(name)) {
@@ -3363,7 +3498,6 @@
               needM = true;
             }
             if (needM) roomRef.update(mig).catch(function() {});
-            // Nettoie tout teamIcon Base64 que mj-library.js aurait recopié dans players lors du renommage
             setTimeout(function() {
               applyMjCachedAvatarsToMemory(boundRoomId, true);
             }, 350);
@@ -3478,7 +3612,7 @@
   }
 
   // ========================================================================
-  // VOLET 3 — REMOTE ANIMATEUR : RÉACTIVITÉ 0 MS + PHOTO ÉPHÉMÈRE (v1.171)
+  // VOLET 3 — REMOTE ANIMATEUR : RÉACTIVITÉ 0 MS + ENCART ÉQUIPES EN LICE (v1.172)
   // ========================================================================
   function initRemoteNetGuard() {
     var remoteSrvOffset = 0;
@@ -3487,10 +3621,14 @@
     var watchedRemoteRoom = "";
     var remoteQrZoomed = false;
     var remoteEndGame = false;
+    var remoteLiveStatus = "waiting";
     var remotePodiumView = "podium";
     var podiumArmTimer = null;
     var remoteSettingsCache = { gameMode: 'mixed', teamLock: 'individual' };
     var remoteEphemeralAvatars = {};
+    var remoteBlockedPlayers = {};
+    var remoteBlockedTeams = {};
+    var remoteUnblockedUids = {};
 
     function enforceRemoteVersionDisplay() {
       if (typeof APP_CONFIG === 'undefined' || !APP_CONFIG.VERSIONS || !APP_CONFIG.VERSIONS.REMOTE) return;
@@ -3508,40 +3646,160 @@
       new MutationObserver(enforceRemoteVersionDisplay).observe(remVerNode, { childList: true, characterData: true, subtree: true });
     }
 
-    // Feedback visuel optimiste immédiat (0 ms) sur la Remote lors d'une ouverture / réouverture / Reset
-    function applyOptimisticRemoteClear(targetState) {
-      try {
-        currentPlayer = null;
-      } catch (e) {}
-      if (typeof window.updatePlayerZone === 'function') {
-        try { window.updatePlayerZone(null); } catch (e) {}
-      }
-      var btn = document.getElementById('btn-open-buzz');
-      if (btn) {
-        if (targetState === 'ready') {
-          btn.innerText = "✅ BUZZERS OUVERTS";
-          btn.classList.add('active');
-          btn.style.background = "var(--mj-color)";
-          btn.disabled = true;
-        } else if (targetState === 'waiting') {
-          btn.innerText = "🔊 OUVRIR BUZZERS";
-          btn.classList.remove('active');
-          btn.style.background = "var(--blue)";
-          btn.disabled = false;
-        }
-      }
+    function computeRemoteEligibility() {
+      var pMap = (typeof allPlayersData !== 'undefined' && allPlayersData) ? allPlayersData : {};
+      var tMap = (typeof teamsData !== 'undefined' && teamsData) ? teamsData : {};
+      return computeLiveRoundEligibilitySnapshot(
+        pMap,
+        tMap,
+        remoteBlockedPlayers,
+        remoteBlockedTeams,
+        remoteUnblockedUids,
+        remoteSettingsCache
+      );
     }
 
-    function applyOptimisticRemoteFinishWaiting() {
-      // Sur `+3 / +1 (Terminé)`, on GARDE le joueur affiché en haut de la Remote (consigne Cédrik pour bonus),
-      // mais on réarme immédiatement le bouton `🔊 OUVRIR BUZZERS` en bas !
+    function syncRemoteOpenButtonCounter(elig) {
       var btn = document.getElementById('btn-open-buzz');
-      if (btn) {
+      if (!btn || remoteEndGame) return;
+      var st = remoteLiveStatus || ((typeof currentGameState !== 'undefined') ? currentGameState : 'waiting');
+      if (st === 'ready' || st === 'taken' || st === 'processing') {
+        if (!elig) elig = computeRemoteEligibility();
+        var suffix = (elig && elig.totalContestants > 0 && elig.countTextCompact) ? (' (' + elig.countTextCompact + ')') : '';
+        if (st === 'processing') {
+          btn.innerText = "⏳ ANALYSE...";
+          btn.style.background = "#e67e22";
+        } else if (elig && elig.zeroLeft && st === 'ready') {
+          btn.innerText = "⛔ 0 EN LICE" + suffix;
+          btn.style.background = "#b91c1c";
+        } else {
+          btn.innerText = "✅ BUZZERS OUVERTS" + suffix;
+          btn.style.background = "var(--mj-color)";
+        }
+        btn.classList.add('active');
+        btn.disabled = true;
+      } else {
         btn.innerText = "🔊 OUVRIR BUZZERS";
         btn.classList.remove('active');
         btn.style.background = "var(--blue)";
         btn.disabled = false;
       }
+    }
+
+    // Construit l'encart « Zéro Place Perdue » dans #zone-player lorsque aucun joueur n'est affiché
+    function renderRemoteIdleZoneStatus() {
+      if (remoteEndGame) return;
+      var hasPlayerDisplayed = (typeof currentPlayer !== 'undefined' && currentPlayer && currentPlayer.id);
+      if (hasPlayerDisplayed) {
+        syncRemoteOpenButtonCounter(null);
+        return;
+      }
+      var zone = document.getElementById('zone-player');
+      if (!zone) return;
+
+      var st = remoteLiveStatus || ((typeof currentGameState !== 'undefined') ? currentGameState : 'waiting');
+      var elig = computeRemoteEligibility();
+      syncRemoteOpenButtonCounter(elig);
+
+      var box = document.getElementById('remote-live-turn-box');
+      var waitMsg = zone.querySelector('.waiting-msg');
+
+      if (st !== 'ready' && st !== 'processing') {
+        // État fermé (`waiting`) — Option B validée par Cédrik : « ⏸️ EN ATTENTE DU PROCHAIN TOUR »
+        if (box) box.remove();
+        if (waitMsg) {
+          waitMsg.className = 'waiting-msg remote-waiting-pill';
+          waitMsg.innerHTML = '⏸️ EN ATTENTE DU PROCHAIN TOUR';
+        }
+        return;
+      }
+
+      if (waitMsg) waitMsg.style.display = 'none';
+      if (!box) {
+        box = document.createElement('div');
+        box.id = 'remote-live-turn-box';
+        zone.insertBefore(box, zone.firstChild);
+      }
+
+      if (elig.totalContestants === 0) {
+        box.className = 'rltb-wrap is-open';
+        box.innerHTML = '<div class="rltb-headline is-open">🟢 BUZZERS OUVERTS</div>' +
+                        '<div class="rltb-sub">En attente de participants actifs...</div>';
+        return;
+      }
+
+      if (elig.zeroLeft) {
+        var allBlkChips = [];
+        elig.blockedTeamNames.forEach(function(n) {
+          allBlkChips.push('<span class="rltb-chip is-blk">⛔ ' + escapeHtmlSafe(n) + '</span>');
+        });
+        elig.blockedSoloNames.forEach(function(n) {
+          allBlkChips.push('<span class="rltb-chip is-blk">⛔ ' + escapeHtmlSafe(n) + '</span>');
+        });
+        box.className = 'rltb-wrap is-zero';
+        box.innerHTML =
+          '<div class="rltb-headline is-zero">⛔ PLUS PERSONNE EN LICE (0 RESTANT)</div>' +
+          '<div class="rltb-sub">Appuie sur 🔄 RESET BUZZERS pour clôturer ce tour</div>' +
+          (allBlkChips.length > 0 ? ('<div class="rltb-chips">' + allBlkChips.join('') + '</div>') : '');
+        return;
+      }
+
+      if (!elig.anyBlockAtAll) {
+        box.className = 'rltb-wrap is-open';
+        box.innerHTML =
+          '<div class="rltb-headline is-open">🟢 BUZZERS OUVERTS</div>' +
+          '<div class="rltb-count">' + escapeHtmlSafe(elig.countTextLong) + '</div>';
+        return;
+      }
+
+      // Il y a eu Erreur ou +1 (On continue) : affiche clairement en VERT qui peut encore buzzer et en ROUGE qui est bloqué !
+      var freeChips = [];
+      elig.freeTeamNames.forEach(function(n) {
+        freeChips.push('<span class="rltb-chip is-free">🟢 ' + escapeHtmlSafe(n) + '</span>');
+      });
+      elig.partialTeamItems.forEach(function(it) {
+        freeChips.push('<span class="rltb-chip is-partial">🟠 ' + escapeHtmlSafe(it.name) + ' (' + it.free + '/' + it.total + ')</span>');
+      });
+      elig.freeSoloNames.forEach(function(n) {
+        freeChips.push('<span class="rltb-chip is-free">🟢 ' + escapeHtmlSafe(n) + '</span>');
+      });
+
+      var blkChips = [];
+      elig.blockedTeamNames.forEach(function(n) {
+        blkChips.push('<span class="rltb-chip is-blk">⛔ ' + escapeHtmlSafe(n) + '</span>');
+      });
+      elig.blockedSoloNames.forEach(function(n) {
+        blkChips.push('<span class="rltb-chip is-blk">⛔ ' + escapeHtmlSafe(n) + '</span>');
+      });
+
+      box.className = 'rltb-wrap is-filtered';
+      box.innerHTML =
+        '<div class="rltb-headline is-open">🟢 EN LICE : ' + escapeHtmlSafe(elig.countTextCompact) + '</div>' +
+        '<div class="rltb-chips">' + freeChips.join('') + '</div>' +
+        (blkChips.length > 0 ? ('<div class="rltb-chips is-blk-row">' + blkChips.join('') + '</div>') : '');
+    }
+
+    function applyOptimisticRemoteClear(targetState) {
+      remoteLiveStatus = targetState;
+      try {
+        currentGameState = targetState;
+        currentPlayer = null;
+      } catch (e) {}
+      if (typeof window.updatePlayerZone === 'function') {
+        try { window.updatePlayerZone(null); } catch (e) {}
+      }
+      renderRemoteIdleZoneStatus();
+    }
+
+    function applyOptimisticRemoteFinishWaiting() {
+      // Sur `+3 / +1 (Terminé)`, on GARDE le joueur affiché en haut de la Remote (consigne Cédrik pour bonus),
+      // mais on réarme immédiatement le bouton `🔊 OUVRIR BUZZERS` en bas !
+      remoteLiveStatus = 'waiting';
+      remoteBlockedPlayers = {};
+      remoteBlockedTeams = {};
+      remoteUnblockedUids = {};
+      try { currentGameState = 'waiting'; } catch (e) {}
+      syncRemoteOpenButtonCounter(null);
     }
 
     function injectRemoteTopAndFinalStyles() {
@@ -3590,6 +3848,78 @@
         'body.day-mode .btn-remote-endgame:not(:disabled) {',
         '  background: #fef9c3; color: #854d0e; border-color: #ca8a04;',
         '}',
+        /* Encart d'état du tour & équipes en lice dans #zone-player */
+        '.remote-waiting-pill {',
+        '  font-style: normal !important; font-weight: 800; font-size: 0.86rem !important;',
+        '  color: #cbd5e1 !important; background: rgba(15, 23, 42, 0.72);',
+        '  border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 999px;',
+        '  padding: 7px 14px; letter-spacing: 0.3px;',
+        '}',
+        'body.day-mode .remote-waiting-pill {',
+        '  background: #f1f5f9; color: #334155 !important; border-color: #94a3b8;',
+        '}',
+        '#remote-live-turn-box {',
+        '  width: 100%; max-height: 100%; overflow-y: auto; text-align: center;',
+        '  display: flex; flex-direction: column; align-items: center; justify-content: center;',
+        '  gap: 5px; padding: 2px 4px; box-sizing: border-box;',
+        '}',
+        '.rltb-headline {',
+        '  font-size: 0.88rem; font-weight: 900; letter-spacing: 0.4px; text-transform: uppercase;',
+        '  padding: 3px 11px; border-radius: 999px;',
+        '}',
+        '.rltb-headline.is-open {',
+        '  background: rgba(34, 197, 94, 0.22); color: #4ade80; border: 1px solid rgba(74, 222, 128, 0.65);',
+        '}',
+        'body.day-mode .rltb-headline.is-open {',
+        '  background: #dcfce7; color: #15803d; border-color: #16a34a;',
+        '}',
+        '.rltb-headline.is-zero {',
+        '  background: rgba(239, 68, 68, 0.28); color: #fecaca; border: 1px solid #f87171;',
+        '  animation: rltbPulseZero 1.2s infinite ease-in-out;',
+        '}',
+        'body.day-mode .rltb-headline.is-zero {',
+        '  background: #fee2e2; color: #b91c1c; border-color: #ef4444;',
+        '}',
+        '@keyframes rltbPulseZero {',
+        '  0%, 100% { transform: scale(1); }',
+        '  50% { transform: scale(1.03); }',
+        '}',
+        '.rltb-count {',
+        '  font-size: 0.92rem; font-weight: 800; color: #f8fafc;',
+        '}',
+        'body.day-mode .rltb-count { color: #0f172a; }',
+        '.rltb-sub {',
+        '  font-size: 0.76rem; color: #cbd5e1; font-weight: 600;',
+        '}',
+        'body.day-mode .rltb-sub { color: #475569; }',
+        '.rltb-chips {',
+        '  display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; width: 100%;',
+        '}',
+        '.rltb-chips.is-blk-row { margin-top: 1px; }',
+        '.rltb-chip {',
+        '  font-size: 0.73rem; font-weight: 800; padding: 2px 8px; border-radius: 999px;',
+        '  max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
+        '}',
+        '.rltb-chip.is-free {',
+        '  background: rgba(34, 197, 94, 0.22); color: #86efac; border: 1px solid rgba(74, 222, 128, 0.65);',
+        '}',
+        'body.day-mode .rltb-chip.is-free {',
+        '  background: #dcfce7; color: #166534; border-color: #22c55e;',
+        '}',
+        '.rltb-chip.is-partial {',
+        '  background: rgba(249, 115, 22, 0.22); color: #fdba74; border: 1px solid rgba(251, 146, 60, 0.65);',
+        '}',
+        'body.day-mode .rltb-chip.is-partial {',
+        '  background: #ffedd5; color: #c2410c; border-color: #f97316;',
+        '}',
+        '.rltb-chip.is-blk {',
+        '  background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.45);',
+        '  opacity: 0.85;',
+        '}',
+        'body.day-mode .rltb-chip.is-blk {',
+        '  background: #fee2e2; color: #991b1b; border-color: #fca5a5;',
+        '}',
+        /* Modale Podium & Régie Finale */
         '#remote-podium-safety-modal {',
         '  display: none; position: fixed; inset: 0; z-index: 10050;',
         '  background: rgba(2, 6, 23, 0.86); backdrop-filter: blur(8px);',
@@ -3744,6 +4074,7 @@
       attachRemoteStateSeqWatcher();
       remoteLiveSeq = 0;
       remoteEndGame = true;
+      remoteLiveStatus = 'endGame';
       remotePodiumView = 'podium';
       var nowTs = Date.now();
 
@@ -3955,13 +4286,30 @@
       if (watchedRemoteRoom === String(roomID)) return;
       watchedRemoteRoom = String(roomID);
       remoteEphemeralAvatars = {};
+      remoteBlockedPlayers = {};
+      remoteBlockedTeams = {};
+      remoteUnblockedUids = {};
 
-      // Cache permanent de `settings` sur la Remote -> 0 `.once('value')` sur `Erreur` et `+1 (On continue)` !
       roomRef.child('settings').on('value', function(snap) {
         remoteSettingsCache = snap.val() || { gameMode: 'mixed', teamLock: 'individual' };
+        renderRemoteIdleZoneStatus();
       });
 
-      // Écoute granulaire du répertoire photo éphémère (1 seule réception par joueur à l'inscription)
+      roomRef.child('blockedPlayers').on('value', function(snap) {
+        remoteBlockedPlayers = snap.val() || {};
+        renderRemoteIdleZoneStatus();
+      });
+
+      roomRef.child('blockedTeams').on('value', function(snap) {
+        remoteBlockedTeams = snap.val() || {};
+        renderRemoteIdleZoneStatus();
+      });
+
+      roomRef.child('unblockedPlayerUids').on('value', function(snap) {
+        remoteUnblockedUids = snap.val() || {};
+        renderRemoteIdleZoneStatus();
+      });
+
       if (typeof db !== 'undefined' && db && isSafeFbKey(watchedRemoteRoom)) {
         var rAvRef = db.ref(EPHEMERAL_AVATARS_NODE + '/' + watchedRemoteRoom);
         var onRemAv = function(snap) {
@@ -3987,13 +4335,13 @@
       roomRef.child('gameState').on('value', function(snap) {
         var val = snap.val();
         var st = (val && val.status) ? val.status : 'waiting';
+        remoteLiveStatus = st;
         remoteEndGame = (st === 'endGame');
         if (remoteEndGame) {
           closeRemotePodiumSafetyModal();
           ensureRemoteFinalRegiePanel();
           refreshRemoteFinalRegieUI();
         } else if (st === 'ready') {
-          // Si les buzzers sont ouverts (même depuis le PC), efface immédiatement tout ancien joueur affiché !
           try {
             if (typeof currentPlayer !== 'undefined' && currentPlayer) {
               currentPlayer = null;
@@ -4008,6 +4356,7 @@
           remoteLiveSeq = 0;
         }
         refreshRemoteTopButtonsUI();
+        renderRemoteIdleZoneStatus();
       });
 
       roomRef.child('screenControl').on('value', function(snap) {
@@ -4031,12 +4380,14 @@
             }
           });
         }
+        renderRemoteIdleZoneStatus();
         if (remoteEndGame && typeof window.renderLeaderboard === 'function') {
           try { window.renderLeaderboard(); } catch (e) {}
         }
       });
 
       roomRef.child('teams').on('value', function() {
+        renderRemoteIdleZoneStatus();
         if (remoteEndGame && typeof window.renderLeaderboard === 'function') {
           try { window.renderLeaderboard(); } catch (e) {}
         }
@@ -4051,6 +4402,7 @@
         enforceRemoteVersionDisplay();
         ensureRemoteFinalRegiePanel();
         refreshRemoteTopButtonsUI();
+        renderRemoteIdleZoneStatus();
         return res;
       };
     }
@@ -4075,6 +4427,11 @@
         }
         var res = origUpdatePlayerZone.call(this, b);
         refreshRemoteTopButtonsUI();
+        if (!b || !b.id) {
+          renderRemoteIdleZoneStatus();
+        } else {
+          syncRemoteOpenButtonCounter(null);
+        }
         return res;
       };
     }
@@ -4107,7 +4464,9 @@
       if (typeof roomRef === 'undefined' || !roomRef) return;
       attachRemoteStateSeqWatcher();
       var seq = nextRemoteOpenSeq();
-      // Effacement visuel local INSTANTANÉ (0 ms) dès l'appui du doigt sur `🔊 OUVRIR BUZZERS` !
+      remoteBlockedPlayers = {};
+      remoteBlockedTeams = {};
+      remoteUnblockedUids = {};
       applyOptimisticRemoteClear('ready');
       roomRef.update({
         'buzzers': null,
@@ -4159,6 +4518,11 @@
         });
       } else if (st === 'waiting') {
         remoteLiveSeq = 0;
+        remoteLiveStatus = 'waiting';
+        remoteBlockedPlayers = {};
+        remoteBlockedTeams = {};
+        remoteUnblockedUids = {};
+        renderRemoteIdleZoneStatus();
         roomRef.update({
           'buzzAttempts': null,
           'blockedPlayers': null,
@@ -4178,6 +4542,9 @@
       if (typeof roomRef === 'undefined' || !roomRef) return;
       attachRemoteStateSeqWatcher();
       remoteLiveSeq = 0;
+      remoteBlockedPlayers = {};
+      remoteBlockedTeams = {};
+      remoteUnblockedUids = {};
       applyOptimisticRemoteClear('waiting');
       roomRef.update({
         'blockedPlayers': null,
@@ -4206,7 +4573,6 @@
       var pseudo = pData.name || currentPlayer.pseudo;
       var pTeam = pData.teamName || currentPlayer.teamName || "Solo";
 
-      // Zéro `.once('value')` préalable : lecture directe depuis `remoteSettingsCache` + vidage visuel 0 ms !
       var sVal = remoteSettingsCache || {};
       var seq = nextRemoteOpenSeq();
       var isTeamLock = (sVal.gameMode !== 'solo_only') && (sVal.teamLock === 'team') && pTeam && pTeam !== "Solo";
@@ -4223,24 +4589,34 @@
       if (uid && isSafeFbKey(uid)) {
         updates['blockedPlayers/__uid__' + uid] = true;
         updates['unblockedPlayerUids/' + uid] = null;
+        remoteBlockedPlayers['__uid__' + uid] = true;
+        delete remoteUnblockedUids[uid];
       }
       if (pseudo && isSafeFbKey(pseudo)) {
         updates['blockedPlayers/' + pseudo] = true;
+        remoteBlockedPlayers[pseudo] = true;
       }
 
       var logMsg = "";
       if (isTeamLock && isSafeFbKey(pTeam)) {
-        logMsg = "Erreur : L'équipe entière " + pTeam + " est bloquée";
+        logMsg = "Erreur : L'équipe entière " + pTeam + " est bloquée pour la suite du tour";
         updates['blockedTeams/' + pTeam] = true;
+        remoteBlockedTeams[pTeam] = true;
         Object.keys(pMap).forEach(function(k) {
           var p = pMap[k];
           if (p && p.teamName === pTeam && !p.banned) {
-            if (p.name && isSafeFbKey(p.name)) updates['blockedPlayers/' + p.name] = true;
-            if (isSafeFbKey(k)) updates['unblockedPlayerUids/' + k] = null;
+            if (p.name && isSafeFbKey(p.name)) {
+              updates['blockedPlayers/' + p.name] = true;
+              remoteBlockedPlayers[p.name] = true;
+            }
+            if (isSafeFbKey(k)) {
+              updates['unblockedPlayerUids/' + k] = null;
+              delete remoteUnblockedUids[k];
+            }
           }
         });
       } else {
-        logMsg = "Erreur : " + pseudo + " bloqué(e) en individuel";
+        logMsg = "Erreur : " + pseudo + " bloqué(e) en individuel pour la suite du tour";
       }
 
       applyOptimisticRemoteClear('ready');
@@ -4261,7 +4637,6 @@
       var pseudo = pData.name || currentPlayer.pseudo;
       var pTeam = pData.teamName || currentPlayer.teamName || "Solo";
 
-      // 1. Envoi PRIORITAIRE de l'état de jeu (réouverture sur partial, ou waiting en conservant le joueur affiché sur finish)
       if (mode === 'partial') {
         var sVal = remoteSettingsCache || {};
         var seq = nextRemoteOpenSeq();
@@ -4279,24 +4654,34 @@
         if (uid && isSafeFbKey(uid)) {
           updates['blockedPlayers/__uid__' + uid] = true;
           updates['unblockedPlayerUids/' + uid] = null;
+          remoteBlockedPlayers['__uid__' + uid] = true;
+          delete remoteUnblockedUids[uid];
         }
         if (pseudo && isSafeFbKey(pseudo)) {
           updates['blockedPlayers/' + pseudo] = true;
+          remoteBlockedPlayers[pseudo] = true;
         }
 
         var partLog = "";
         if (isTeamLock && isSafeFbKey(pTeam)) {
-          partLog = "+" + pts + " (On continue) : L'équipe entière " + pTeam + " est bloquée pour la suite du titre";
+          partLog = "+" + pts + " (On continue) : L'équipe entière " + pTeam + " est bloquée pour la suite du tour";
           updates['blockedTeams/' + pTeam] = true;
+          remoteBlockedTeams[pTeam] = true;
           Object.keys(pMap).forEach(function(k) {
             var p = pMap[k];
             if (p && p.teamName === pTeam && !p.banned) {
-              if (p.name && isSafeFbKey(p.name)) updates['blockedPlayers/' + p.name] = true;
-              if (isSafeFbKey(k)) updates['unblockedPlayerUids/' + k] = null;
+              if (p.name && isSafeFbKey(p.name)) {
+                updates['blockedPlayers/' + p.name] = true;
+                remoteBlockedPlayers[p.name] = true;
+              }
+              if (isSafeFbKey(k)) {
+                updates['unblockedPlayerUids/' + k] = null;
+                delete remoteUnblockedUids[k];
+              }
             }
           });
         } else {
-          partLog = "+" + pts + " (On continue) : " + pseudo + " bloqué(e) en individuel pour la suite du titre";
+          partLog = "+" + pts + " (On continue) : " + pseudo + " bloqué(e) en individuel pour la suite du tour";
         }
 
         applyOptimisticRemoteClear('ready');
@@ -4306,8 +4691,6 @@
         }
       } else {
         remoteLiveSeq = 0;
-        // CONSIGNE CÉDRIK : Sur `+3 / +1 (Terminé)`, le joueur RESTE affiché en haut de la Remote
-        // (pour les bonus éventuels) jusqu'au clic sur `🔊 OUVRIR BUZZERS` !
         applyOptimisticRemoteFinishWaiting();
         roomRef.update({
           'buzzAttempts': null,
@@ -4321,7 +4704,6 @@
         });
       }
 
-      // 2. Attribution des points du joueur
       roomRef.child('players/' + uid + '/pts').transaction(function(x) {
         return (x || 0) + pts;
       }, function(err, committed, snap) {
@@ -4330,7 +4712,6 @@
         }
       });
 
-      // 3. Mise à jour différée du total CRM fidélité (ne ralentit jamais l'arbitrage live)
       if (uid.indexOf('u_') !== 0 && typeof db !== 'undefined' && db) {
         setTimeout(function() {
           db.ref('users_crm/' + uid).once('value').then(function(snap) {
@@ -4347,10 +4728,11 @@
     attachRemoteStateSeqWatcher();
     ensureRemoteFinalRegiePanel();
     refreshRemoteTopButtonsUI();
+    renderRemoteIdleZoneStatus();
   }
 
   // ========================================================================
-  // VOLET 4 — ÉCRAN GÉANT SCORES : PHOTO ÉPHÉMÈRE + ANTI-DISPARITION PODIUM (v1.199)
+  // VOLET 4 — ÉCRAN GÉANT SCORES : BANDEAU & CARTES EN LICE / BLOQUÉES (v1.200)
   // ========================================================================
   function initScoresNetGuard() {
     var scoresEndShieldUntil = 0;
@@ -4358,6 +4740,9 @@
     var syncingFromFirebase = false;
     var watchedScoresRoom = "";
     var scoresEphemeralAvatars = {};
+    var scoresBlockedPlayers = {};
+    var scoresBlockedTeams = {};
+    var scoresUnblockedUids = {};
 
     function getActiveScoresRoomId() {
       if (typeof roomID !== 'undefined' && roomID) return String(roomID);
@@ -4366,6 +4751,238 @@
       } catch (e) {
         return '';
       }
+    }
+
+    function injectScoresTurnStatusStyles() {
+      if (document.getElementById('scores-turn-live-styles')) return;
+      var st = document.createElement('style');
+      st.id = 'scores-turn-live-styles';
+      st.textContent = [
+        '#scores-turn-banner-row {',
+        '  display: none; justify-content: center; align-items: center;',
+        '  margin: 2.2vh 0 0.6vh 0; flex-shrink: 0; z-index: 25; pointer-events: none;',
+        '}',
+        '.blur-active #scores-turn-banner-row {',
+        '  filter: blur(15px); transition: filter 0.5s ease;',
+        '}',
+        '#scores-turn-banner-pill {',
+        '  display: inline-flex; align-items: center; justify-content: center; gap: 0.7vw;',
+        '  padding: 0.65vh 2.2vw; border-radius: 999px;',
+        '  font-size: clamp(0.85rem, 2.05vh, 1.55rem); font-weight: 900;',
+        '  letter-spacing: 0.7px; text-transform: uppercase; white-space: nowrap;',
+        '  backdrop-filter: blur(12px); transition: all 0.25s ease;',
+        '  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);',
+        '}',
+        '#scores-turn-banner-pill.state-waiting {',
+        '  background: rgba(15, 23, 42, 0.78); color: #cbd5e1;',
+        '  border: 1.5px solid rgba(148, 163, 184, 0.45);',
+        '}',
+        'body.day-mode #scores-turn-banner-pill.state-waiting {',
+        '  background: rgba(255, 255, 255, 0.92); color: #334155; border-color: #94a3b8;',
+        '}',
+        '#scores-turn-banner-pill.state-open {',
+        '  background: linear-gradient(135deg, rgba(22, 163, 74, 0.92), rgba(21, 128, 61, 0.95));',
+        '  color: #ffffff; border: 2px solid #86efac;',
+        '  box-shadow: 0 0 24px rgba(34, 197, 94, 0.55), 0 6px 18px rgba(0, 0, 0, 0.5);',
+        '}',
+        '#scores-turn-banner-pill.state-taken {',
+        '  background: linear-gradient(135deg, rgba(234, 179, 8, 0.92), rgba(180, 83, 9, 0.95));',
+        '  color: #0f172a; border: 2px solid #fef08a;',
+        '  box-shadow: 0 0 22px rgba(250, 204, 21, 0.5), 0 6px 18px rgba(0, 0, 0, 0.5);',
+        '}',
+        '#scores-turn-banner-pill.state-zero {',
+        '  background: linear-gradient(135deg, rgba(185, 28, 28, 0.95), rgba(127, 29, 29, 0.96));',
+        '  color: #ffffff; border: 2px solid #fca5a5;',
+        '  box-shadow: 0 0 28px rgba(239, 68, 68, 0.7), 0 6px 18px rgba(0, 0, 0, 0.55);',
+        '  animation: scoresZeroPulse 1.15s infinite ease-in-out;',
+        '}',
+        '@keyframes scoresZeroPulse {',
+        '  0%, 100% { transform: scale(1); }',
+        '  50% { transform: scale(1.035); }',
+        '}',
+        /* Marquage visuel des cartes Joueurs & Classement Général pendant un tour ouvert */
+        '.card.turn-card-eligible:not(.last-buzzed):not(.inactive-card) {',
+        '  border-left: 0.55vw solid #22c55e !important;',
+        '  border-color: rgba(74, 222, 128, 0.55) !important;',
+        '  box-shadow: 0 0 14px rgba(34, 197, 94, 0.25), 0 6px 18px rgba(0, 0, 0, 0.3) !important;',
+        '}',
+        'body.day-mode .card.turn-card-eligible:not(.last-buzzed):not(.inactive-card) {',
+        '  background: rgba(220, 252, 231, 0.92) !important;',
+        '  border-color: #16a34a !important; border-left: 0.55vw solid #16a34a !important;',
+        '}',
+        '.card.turn-card-partial:not(.last-buzzed):not(.inactive-card) {',
+        '  border-left: 0.55vw solid #f97316 !important;',
+        '  border-color: rgba(251, 146, 60, 0.6) !important;',
+        '}',
+        'body.day-mode .card.turn-card-partial:not(.last-buzzed):not(.inactive-card) {',
+        '  background: rgba(255, 237, 213, 0.92) !important;',
+        '  border-color: #ea580c !important; border-left: 0.55vw solid #ea580c !important;',
+        '}',
+        '.card.turn-card-blocked:not(.last-buzzed) {',
+        '  background: rgba(127, 29, 29, 0.44) !important;',
+        '  border: 1px solid rgba(239, 68, 68, 0.65) !important;',
+        '  border-left: 0.55vw solid #ef4444 !important;',
+        '  box-shadow: none !important;',
+        '  opacity: 0.72;',
+        '}',
+        'body.day-mode .card.turn-card-blocked:not(.last-buzzed) {',
+        '  background: rgba(254, 226, 226, 0.9) !important;',
+        '  border-color: #ef4444 !important; border-left: 0.55vw solid #dc2626 !important;',
+        '  color: #7f1d1d !important; opacity: 0.84;',
+        '}',
+        '.scores-turn-badge {',
+        '  display: inline-flex; align-items: center; gap: 0.3vw;',
+        '  padding: 0.35vh 0.75vw; border-radius: 999px; margin-right: 0.7vw;',
+        '  font-size: clamp(0.62rem, 1.45vh, 0.98rem); font-weight: 900;',
+        '  letter-spacing: 0.4px; text-transform: uppercase; white-space: nowrap; flex-shrink: 0;',
+        '}',
+        '.scores-turn-badge.is-free {',
+        '  background: rgba(34, 197, 94, 0.24); color: #86efac; border: 1px solid rgba(74, 222, 128, 0.7);',
+        '}',
+        'body.day-mode .scores-turn-badge.is-free {',
+        '  background: #dcfce7; color: #166534; border-color: #16a34a;',
+        '}',
+        '.scores-turn-badge.is-partial {',
+        '  background: rgba(249, 115, 22, 0.24); color: #fed7aa; border: 1px solid rgba(251, 146, 60, 0.75);',
+        '}',
+        'body.day-mode .scores-turn-badge.is-partial {',
+        '  background: #ffedd5; color: #9a3412; border-color: #ea580c;',
+        '}',
+        '.scores-turn-badge.is-blk {',
+        '  background: rgba(239, 68, 68, 0.3); color: #fecaca; border: 1px solid rgba(248, 113, 113, 0.8);',
+        '}',
+        'body.day-mode .scores-turn-badge.is-blk {',
+        '  background: #fee2e2; color: #991b1b; border-color: #dc2626;',
+        '}'
+      ].join('\n');
+      document.head.appendChild(st);
+    }
+
+    function ensureScoresTurnBannerElement() {
+      injectScoresTurnStatusStyles();
+      var row = document.getElementById('scores-turn-banner-row');
+      if (row) return row;
+      var mainView = document.getElementById('main-view');
+      if (!mainView || !mainView.parentNode) return null;
+
+      row = document.createElement('div');
+      row.id = 'scores-turn-banner-row';
+      row.innerHTML = '<div id="scores-turn-banner-pill" class="state-waiting">⏸️ EN ATTENTE DU PROCHAIN TOUR</div>';
+      mainView.parentNode.insertBefore(row, mainView);
+      return row;
+    }
+
+    function decorateScoresTurnLiveDOM() {
+      var rId = getActiveScoresRoomId();
+      if (!rId) return;
+      var row = ensureScoresTurnBannerElement();
+      var pill = document.getElementById('scores-turn-banner-pill');
+      var podScreen = document.getElementById('podium-screen');
+      var onPodium = !!(podScreen && podScreen.style.display === 'flex');
+
+      var st = (typeof currentGameState !== 'undefined' && currentGameState) ? currentGameState : (lastKnownScoresStatus || 'waiting');
+      var endActive = (st === 'endGame' || st === 'closing' || (typeof isGameFinished !== 'undefined' && isGameFinished === true));
+
+      if (row) {
+        row.style.display = (endActive || onPodium) ? 'none' : 'flex';
+      }
+      if (endActive) return;
+
+      var pMap = (typeof scoresData !== 'undefined' && scoresData) ? scoresData : {};
+      var tMap = (typeof teamsData !== 'undefined' && teamsData) ? teamsData : {};
+      var sObj = (typeof window.roomSettings !== 'undefined' && window.roomSettings) ? window.roomSettings : { gameMode: 'mixed', teamLock: 'individual' };
+      var elig = computeLiveRoundEligibilitySnapshot(pMap, tMap, scoresBlockedPlayers, scoresBlockedTeams, scoresUnblockedUids, sObj);
+
+      var isTurnActive = (st === 'ready' || st === 'processing' || st === 'taken');
+
+      // 1. Mise à jour du bandeau supérieur (Option B validée : « ⏸️ EN ATTENTE DU PROCHAIN TOUR »)
+      if (pill) {
+        if (!isTurnActive) {
+          pill.className = 'state-waiting';
+          pill.innerText = '⏸️ EN ATTENTE DU PROCHAIN TOUR';
+        } else if (st === 'taken') {
+          var bzName = (typeof currentBuzzer !== 'undefined' && currentBuzzer) ? String(currentBuzzer).toUpperCase() : 'UN JOUEUR';
+          pill.className = 'state-taken';
+          pill.innerText = '🎤 ' + bzName + ' A LA MAIN' + (elig.totalContestants > 0 ? (' • ' + elig.countTextLong) : '');
+        } else if (elig.zeroLeft) {
+          pill.className = 'state-zero';
+          pill.innerText = '⛔ PLUS PERSONNE EN LICE (0 RESTANT)';
+        } else {
+          pill.className = 'state-open';
+          pill.innerText = '🟢 BUZZERS OUVERTS' + (elig.totalContestants > 0 ? (' — ' + elig.countTextLong) : '');
+        }
+      }
+
+      // 2. Décoration des cartes Joueurs & Classement Général (uniquement pendant un tour ouvert !)
+      var allCards = document.querySelectorAll('#player-list .card, #global-list .card');
+      Array.prototype.forEach.call(allCards, function(card) {
+        card.classList.remove('turn-card-eligible', 'turn-card-partial', 'turn-card-blocked');
+        var oldBadge = card.querySelector('.scores-turn-badge');
+        if (oldBadge) oldBadge.remove();
+
+        if (!isTurnActive) return;
+        if (card.classList.contains('inactive-card')) return;
+
+        var dataId = card.getAttribute('data-id') || '';
+        var ptsEl = card.querySelector('.pts');
+        var badgeState = null; // 'free' | 'partial' | 'blk'
+        var badgeText = '';
+
+        if (dataId.indexOf('player-') === 0) {
+          var uid = dataId.slice('player-'.length);
+          var pStat = elig.playerStatusByUid[uid];
+          if (!pStat) return;
+          if (pStat.blocked) {
+            card.classList.add('turn-card-blocked');
+            badgeState = 'blk';
+            badgeText = '⛔ BLOQUÉ';
+          } else {
+            card.classList.add('turn-card-eligible');
+            if (elig.anyBlockAtAll) {
+              badgeState = 'free';
+              badgeText = '🟢 EN LICE';
+            }
+          }
+        } else if (dataId.indexOf('team-') === 0) {
+          var tKey = dataId.slice('team-'.length);
+          var tStat = elig.teamStatsByKey[tKey];
+          if (!tStat || tStat.activeCount === 0) return;
+          if (tStat.isFullyBlocked) {
+            card.classList.add('turn-card-blocked');
+            badgeState = 'blk';
+            badgeText = '⛔ BLOQUÉE';
+          } else if (tStat.isPartiallyBlocked) {
+            card.classList.add('turn-card-partial');
+            badgeState = 'partial';
+            badgeText = '🟠 ' + tStat.freeCount + '/' + tStat.activeCount + ' EN LICE';
+          } else {
+            card.classList.add('turn-card-eligible');
+            badgeState = 'free';
+            badgeText = '🟢 EN LICE';
+          }
+        } else if (dataId.indexOf('solo-') === 0) {
+          var soloName = dataId.slice('solo-'.length);
+          var isSoloBlk = elig.blockedSoloNames.indexOf(soloName) !== -1;
+          var isSoloFree = elig.freeSoloNames.indexOf(soloName) !== -1;
+          if (!isSoloBlk && !isSoloFree) return;
+          if (isSoloBlk) {
+            card.classList.add('turn-card-blocked');
+            badgeState = 'blk';
+            badgeText = '⛔ BLOQUÉ';
+          } else {
+            card.classList.add('turn-card-eligible');
+            badgeState = 'free';
+            badgeText = '🟢 EN LICE';
+          }
+        }
+
+        if (badgeState && badgeText && ptsEl && ptsEl.parentNode === card && !card.classList.contains('last-buzzed')) {
+          var bEl = document.createElement('span');
+          bEl.className = 'scores-turn-badge is-' + badgeState;
+          bEl.innerText = badgeText;
+          card.insertBefore(bEl, ptsEl);
+        }
+      });
     }
 
     function hydrateScoresAvatarsInMemory() {
@@ -4384,8 +5001,12 @@
       if (!rId || watchedScoresRoom === rId || typeof db === 'undefined' || !db) return;
       watchedScoresRoom = rId;
       scoresEphemeralAvatars = {};
+      scoresBlockedPlayers = {};
+      scoresBlockedTeams = {};
+      scoresUnblockedUids = {};
 
-      // Écoute granulaire du répertoire photo éphémère de la salle (conservé en RAM même après la purge de fin de partie !)
+      ensureScoresTurnBannerElement();
+
       if (isSafeFbKey(rId)) {
         var sAvRef = db.ref(EPHEMERAL_AVATARS_NODE + '/' + rId);
         var onScoresAv = function(snap) {
@@ -4405,7 +5026,6 @@
         sAvRef.on('child_added', onScoresAv);
         sAvRef.on('child_changed', onScoresAv);
         sAvRef.on('child_removed', function(snap) {
-          // Si la partie est terminée (endGame), on conserve le visage en RAM pour le Podium / Classement final !
           if (lastKnownScoresStatus === 'endGame' || (typeof isGameFinished !== 'undefined' && isGameFinished)) {
             return;
           }
@@ -4414,6 +5034,21 @@
           }
         });
       }
+
+      db.ref('rooms/' + rId + '/blockedPlayers').on('value', function(snap) {
+        scoresBlockedPlayers = snap.val() || {};
+        decorateScoresTurnLiveDOM();
+      });
+
+      db.ref('rooms/' + rId + '/blockedTeams').on('value', function(snap) {
+        scoresBlockedTeams = snap.val() || {};
+        decorateScoresTurnLiveDOM();
+      });
+
+      db.ref('rooms/' + rId + '/unblockedPlayerUids').on('value', function(snap) {
+        scoresUnblockedUids = snap.val() || {};
+        decorateScoresTurnLiveDOM();
+      });
 
       var initialGs = true;
       db.ref('rooms/' + rId + '/gameState').on('value', function(snap) {
@@ -4435,6 +5070,7 @@
         }
         lastKnownScoresStatus = st;
         initialGs = false;
+        decorateScoresTurnLiveDOM();
       });
 
       var lastRelaunchSeen = 0;
@@ -4501,7 +5137,9 @@
         var prevUpdD = window.updateDisplay;
         window.updateDisplay = function() {
           hydrateScoresAvatarsInMemory();
-          return prevUpdD.apply(this, arguments);
+          var res = prevUpdD.apply(this, arguments);
+          decorateScoresTurnLiveDOM();
+          return res;
         };
       }
 
@@ -4512,7 +5150,9 @@
           if (Date.now() < scoresEndShieldUntil && lastKnownScoresStatus === 'endGame') {
             return;
           }
-          return prevOrigLb.apply(this, arguments);
+          var r = prevOrigLb.apply(this, arguments);
+          decorateScoresTurnLiveDOM();
+          return r;
         };
       }
 
@@ -4530,7 +5170,9 @@
               try { db.ref('rooms/' + rId + '/screenControl').update({ podiumView: 'leaderboard', updatedAt: Date.now() }); } catch (e) {}
             }
           }
-          return prevShowLb.apply(this, arguments);
+          var r = prevShowLb.apply(this, arguments);
+          decorateScoresTurnLiveDOM();
+          return r;
         };
       }
 
@@ -4545,16 +5187,20 @@
               try { db.ref('rooms/' + rId + '/screenControl').update({ podiumView: 'podium', qrZoomed: false, updatedAt: Date.now() }); } catch (e) {}
             }
           }
-          return prevShowPod.apply(this, arguments);
+          var r = prevShowPod.apply(this, arguments);
+          decorateScoresTurnLiveDOM();
+          return r;
         };
       }
     }
 
     attachScoresEndGameShield();
     wrapScoresViewFunctions();
+    decorateScoresTurnLiveDOM();
     setTimeout(function() {
       attachScoresEndGameShield();
       wrapScoresViewFunctions();
+      decorateScoresTurnLiveDOM();
     }, 350);
   }
 

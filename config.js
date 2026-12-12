@@ -9,8 +9,8 @@ const APP_CONFIG = {
   VERSIONS: {
     CLIENT: "1.327",
     APP: "1.326",
-    REMOTE: "1.171",
-    SCORES: "1.199",
+    REMOTE: "1.172",
+    SCORES: "1.200",
     GUIDE: "1.033"
   }
 };
